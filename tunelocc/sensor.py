@@ -33,3 +33,15 @@ def video(L, senal, fps, duracion, t_exp, ganancia, gamma=1.0):
     t_cuadros = np.arange(int(round(duracion * fps))) / fps
     factores = promedio_en_exposicion(senal, t_cuadros, t_exp)
     return [foto(L, f, t_exp, ganancia, gamma) for f in factores], t_cuadros, factores
+
+def tiempos_de_cuadro(duracion, fps_posibles, semilla=1):
+    """Instantes [s] en que parte cada cuadro con una tasa de cuadros inestable.
+
+    Cada intervalo entre cuadros se elige al azar entre 1/fps de la lista,
+    por ejemplo [59, 60]: a veces 16,95 ms y a veces 16,67 ms, como un celular.
+    """
+    rng = np.random.default_rng(semilla)
+    n_max = int(np.ceil(duracion * max(fps_posibles))) + 1
+    intervalos = 1.0 / rng.choice(fps_posibles, size=n_max)
+    t = np.concatenate([[0.0], np.cumsum(intervalos)])
+    return t[t < duracion]

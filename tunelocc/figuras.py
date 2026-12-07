@@ -1,0 +1,107 @@
+"""
+figuras.py - Figura que explica como se genera cada cuadro del video.
+
+  1. Escena 3D: tunel, luminaria en el techo, camara y algunos rayos.
+  2. Imagen de luminancia (se calcula una sola vez).
+  3. Senal de la luminaria y la exposicion de cada cuadro (con fps real).
+  4. Dos cuadros resultantes: luminaria alta y luminaria baja.
+"""
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.colors import LogNorm
+from . import sensor
+
+NAR, AZUL, GRIS = "#E55302", "#257de0", "#555555"
+
+
+def _impacto(o, d, tunel):
+    """Punto donde un rayo toca el tunel (piso, techo o paredes)."""
+    W, H = tunel.ancho / 2, tunel.alto
+    T = [(-o[1]) / d[1] if d[1] < 0 else np.inf, (H - o[1]) / d[1] if d[1] > 0 else np.inf,
+         (W - o[0]) / d[0] if d[0] > 0 else np.inf, (-W - o[0]) / d[0] if d[0] < 0 else np.inf]
+    return o + d * min(T)
+
+
+def figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen, ruta):
+    fig = plt.figure(figsize=(13, 8.6))
+    fig.suptitle("Cómo se genera cada cuadro del video", fontsize=15, weight="bold", x=0.02, ha="left")
+
+    # 1. escena 3D
+    ax = fig.add_subplot(2, 2, 1, projection="3d")
+    W, H, Z = tunel.ancho / 2, tunel.alto, 2 * lum.z
+    for x in (-W, W):
+        for y in (0, H):
+            ax.plot([x, x], [0, Z], [y, y], color="#999999", lw=1)
+    for z in (0, Z):
+        ax.plot([-W, W, W, -W, -W], [z] * 5, [0, 0, H, H, 0], color="#999999", lw=1)
+    xl, zl = lum.ancho / 2, lum.largo / 2
+    ax.plot_surface(np.array([[-xl, xl], [-xl, xl]]) * 4, np.array([[lum.z - zl] * 2, [lum.z + zl] * 2]),
+                    np.full((2, 2), H - 0.02), color=NAR)
+    o = np.array(cam.posicion, dtype=float)
+    ax.scatter([o[0]], [o[2]], [o[1]], color=AZUL, s=60, depthshade=False)
+    ax.text(o[0] + 0.3, o[2], o[1] - 0.6, "cámara", color=AZUL, fontsize=9)
+    ax.text(0.3, lum.z, H + 0.3, "luminaria", color=NAR, fontsize=9)
+    d = cam.rayos()
+    a, b = cam.alto_px, cam.ancho_px
+    pix = [(a - 5, b // 2), (int(0.62 * a), int(0.03 * b)), (int(0.62 * a), int(0.97 * b)), (int(0.12 * a), b // 2)]
+    if en_lum.any():
+        pix.insert(0, tuple(np.argwhere(en_lum)[0]))
+    for k, (j, i) in enumerate(pix):
+        p = _impacto(o, d[j, i], tunel)
+        ax.plot([o[0], p[0]], [o[2], p[2]], [o[1], p[1]], color=AZUL, lw=1.2, alpha=0.8)
+        if (j, i) == (a - 5, b // 2):
+            ax.plot([0, p[0]], [lum.z, p[2]], [H, p[1]], color=NAR, lw=1.2, ls="--")
+    ax.set_xlim(-W, W); ax.set_ylim(0, Z); ax.set_zlim(0, H)
+    ax.set_box_aspect((2 * W, Z, H), zoom=1.35)
+    ax.set_xlabel("x [m]", labelpad=-6); ax.set_ylabel("z [m]", labelpad=2); ax.set_zlabel("y [m]", labelpad=-6)
+    ax.set_xticks([-2, 2]); ax.set_yticks([0, lum.z, Z]); ax.set_zticks([0, H])
+    ax.tick_params(labelsize=8, pad=0)
+    ax.view_init(elev=22, azim=-62)
+    ax.set_title("1. Escena: un rayo por píxel (azul) y la luz que\nllega a un punto del piso (naranja)", fontsize=10, loc="left")
+
+    # 2. imagen de luminancia
+    ax = fig.add_subplot(2, 2, 2)
+    im = ax.imshow(np.clip(L, 0.05, None), norm=LogNorm(vmin=0.05, vmax=L.max()), cmap="magma")
+    cb = fig.colorbar(im, ax=ax, fraction=0.035); cb.set_label("luminancia [cd/m²]")
+    if en_lum.any():
+        jj, ii = np.argwhere(en_lum).mean(axis=0)
+        ax.annotate(f"luminaria: L = I0 / área\n≈ {lum.luminancia:,.0f} cd/m²", (ii, jj),
+                    (ii + 0.1 * b, jj - 0.25 * a), color="white", fontsize=9,
+                    arrowprops=dict(arrowstyle="->", color="white"))
+    ax.text(0.52 * b, 0.94 * a, "piso y paredes: L = ρ·E/π\nE = I0·cosθe·cosθi / r²", color="white", fontsize=9)
+    ax.set_xticks([]); ax.set_yticks([])
+    ax.set_title(f"2. Imagen de luminancia, {b}×{a} px (se calcula una sola vez)", fontsize=10, loc="left")
+
+    # 3. senal y exposicion de cada cuadro
+    ax = fig.add_subplot(2, 2, 3)
+    t_fin = min(1.2, t_cuadros[-1])
+    t = np.linspace(0, t_fin, 4000)
+    ax.plot(t, s(t), color=NAR, lw=2, label="s(t) de la luminaria")
+    sel = t_cuadros <= t_fin
+    for a0 in t_cuadros[sel]:
+        ax.axvspan(a0, a0 + sen["t_exp"], color=AZUL, alpha=0.10, lw=0)
+    ax.plot(t_cuadros[sel] + sen["t_exp"] / 2, factores[sel], "o", color=AZUL, ms=3.5, label="promedio en cada exposición")
+    dt = np.diff(t_cuadros) * 1e3
+    fps_real = (len(t_cuadros) - 1) / (t_cuadros[-1] - t_cuadros[0])
+    ax.set_xlabel("tiempo [s]"); ax.set_ylabel("factor de intensidad")
+    ax.set_ylim(0, 2.1); ax.grid(alpha=0.3); ax.legend(fontsize=8, frameon=False, loc="upper right")
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.set_title(f"3. Exposición de {sen['t_exp'] * 1e3:.1f} ms por cuadro; fps real promedio {fps_real:.2f}\n"
+                 f"(intervalos entre {dt.min():.2f} y {dt.max():.2f} ms)", fontsize=10, loc="left")
+
+    # 4. cuadros resultantes
+    ax = fig.add_subplot(2, 2, 4); ax.axis("off")
+    ax.set_title("4. Cuadro = imagen de luminancia × promedio de s(t), por el sensor", fontsize=10, loc="left")
+    for n, k in enumerate((int(np.argmax(factores)), int(np.argmin(factores)))):
+        sub = ax.inset_axes([0.0 + 0.51 * n, 0.12, 0.48, 0.78])
+        sub.imshow(sensor.foto(L, factores[k], sen["t_exp"], sen["ganancia"], sen["gamma"]), cmap="gray", vmin=0, vmax=255)
+        sub.set_xticks([]); sub.set_yticks([])
+        sub.set_title(f"cuadro {k} (t = {t_cuadros[k]:.3f} s): factor {factores[k]:.2f}", fontsize=9)
+    ax.text(0, 0.0, "DN = 255 · min(1, ganancia·L·factor·t_exp / 255)^(1/γ)     (saturación y gamma de la cámara)",
+            fontsize=9, color=GRIS, transform=ax.transAxes)
+
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    fig.savefig(ruta, dpi=130)
+    plt.close(fig)
