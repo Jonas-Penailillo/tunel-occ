@@ -12,12 +12,16 @@ figura_movimiento: cuanto se mueve la luminaria en la imagen, cuadro a cuadro, y
 
 figura_espectro: espectro de la vibracion usada (aceleracion, velocidad y desplazamiento o
   angulo), el pedido y el estimado con Welch sobre la serie simulada.
+
+figura_lectura: diagrama de tiempos de la lectura del sensor en dos cuadros seguidos, y las
+  franjas que deja en la imagen (recorte ampliado y perfil por linea).
 """
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm
+from matplotlib.ticker import MaxNLocator
 
 NAR, AZUL, GRIS, VERDE = "#E55302", "#257de0", "#555555", "#00b894"
 
@@ -209,4 +213,141 @@ def figura_espectro(vib, medido, ruta, f_corte=1.0):
              fontsize=10, color=GRIS, va="bottom")
     fig.tight_layout(rect=(0, 0.045, 1, 0.95))
     fig.savefig(ruta, dpi=130)
+    plt.close(fig)
+
+
+def _recorte_util(foto, alto, ancho):
+    """Ventana (filas, columnas) de alto x ancho con mas luz en pixeles utiles (ni negros ni saturados)."""
+    util = np.where((foto >= 5) & (foto < 255), foto, 0).astype(float)
+    I = np.pad(util.cumsum(0).cumsum(1), ((1, 0), (1, 0)))      # imagen integral
+    alto, ancho = min(alto, foto.shape[0]), min(ancho, foto.shape[1])
+    mejor, pos = -1.0, (0, 0)
+    for i in range(0, foto.shape[0] - alto + 1, 8):
+        for j in range(0, foto.shape[1] - ancho + 1, 16):
+            v = I[i + alto, j + ancho] - I[i, j + ancho] - I[i + alto, j] + I[i, j]
+            if v > mejor:
+                mejor, pos = v, (i, j)
+    return slice(pos[0], pos[0] + alto), slice(pos[1], pos[1] + ancho)
+
+
+def figura_lectura(lec, t_cuadros, t_exp, s, foto, perfil, medicion, ancho_teo, rampa_teo, nombre, zona_lum, ruta,
+                   ref=None, contraste_teo=None):
+    """Diagrama de tiempos de la lectura (dos cuadros seguidos) y franjas en la imagen.
+
+    lec: objeto Lectura. foto: cuadro de 8 bits usado para el recorte. perfil: luz relativa de cada
+    linea medida en la imagen (None en modo global). medicion: resultado de medir_franjas o, con
+    rizado, de ajustar_seno (o None). ancho_teo, rampa_teo: ancho de franja y rampa del borde teoricos
+    [lineas] (o None). zona_lum: (primera, ultima) linea de la imagen que ocupa la luminaria con la
+    camara en reposo. ref: el mismo cuadro con s = 1. contraste_teo: contraste teorico del rizado (o
+    None si la senal no es un rizado); si no es None, abajo a la izquierda va el cuadro completo menos ref.
+    """
+    t0, t1 = t_cuadros[0], t_cuadros[1]
+    T = t1 - t0
+    ini, dur = lec.ventanas(t_exp)
+    lect = lec.lecturas(t_exp)
+    fin_max = (ini + dur).max()
+    unidad = "fila" if lec.orientacion == "filas" else "columna"
+
+    fig = plt.figure(figsize=(13, 10))
+    gs = fig.add_gridspec(3, 2, height_ratios=[0.7, 2.6, 2.6], hspace=0.7, wspace=0.2)
+    ax_s = fig.add_subplot(gs[0, :])
+    ax_t = fig.add_subplot(gs[1, :], sharex=ax_s)
+    ax_r = fig.add_subplot(gs[2, 0])
+    ax_p = fig.add_subplot(gs[2, 1])
+    fig.suptitle(f"Lectura del sensor: {nombre}, modo {lec.modo}", fontsize=14, weight="bold", x=0.02, ha="left")
+
+    # arriba: s(t) en el tiempo de los dos cuadros
+    ms = lambda t: (t - t0) * 1e3
+    tt = np.linspace(t0 - 0.05 * T, t1 + fin_max + 0.05 * T, 6000)
+    ax_s.plot(ms(tt), s(tt), color=NAR, lw=1.2)
+    ax_s.set_ylabel("s(t)")
+    ax_s.set_title("Señal de la luminaria", fontsize=10, loc="left")
+    ax_s.spines[["top", "right"]].set_visible(False)
+    plt.setp(ax_s.get_xticklabels(), visible=False)
+
+    # centro: ventana de exposicion de 12 lineas de muestra en cada cuadro
+    j_sel = np.unique(np.linspace(0, lec.n_img - 1, 12).astype(int))
+    alto_barra = 0.45 * lec.n_img / len(j_sel)
+    todas = np.arange(lec.n_img)
+    for t_k, color, etiqueta in ((t0, AZUL, "cuadro k"), (t1, VERDE, "cuadro k + 1")):
+        ax_t.fill_betweenx(todas, ms(t_k + ini[:, 0]), ms(t_k + ini[:, 0] + dur[:, 0]), color=color, alpha=0.2, lw=0)
+        for i, j in enumerate(j_sel):
+            ax_t.barh(j, dur[j, 0] * 1e3, left=ms(t_k + ini[j, 0]), height=alto_barra, color=color, alpha=0.75,
+                      label=f"exposición, {etiqueta}" if i == 0 else None)
+            ax_t.plot([ms(t_k + lect[j, 0])] * 2, [j - alto_barra / 2, j + alto_barra / 2], color="black", lw=1.5,
+                      label="lectura de la línea" if (i == 0 and t_k == t0) else None)
+        ax_t.axvline(ms(t_k), color=GRIS, lw=0.8, ls=":")
+    muerto = (ms(t0 + lect.max()), ms(t1 + lect.min()))
+    if muerto[1] > muerto[0]:
+        ax_t.axvspan(*muerto, color=GRIS, alpha=0.15, lw=0, label="tiempo muerto (entre la última y la primera lectura)")
+    ax_t.invert_yaxis()
+    ax_t.set_ylabel(f"{unidad} de la imagen")
+    ax_t.set_xlabel("tiempo desde el inicio del cuadro k [ms]")
+    ax_t.set_title(f"t_fila = {lec.t_fila * 1e6:.2f} µs, t_lectura = {lec.t_lectura * 1e3:.3f} ms, "
+                   f"período T = {T * 1e3:.3f} ms, t_exp = {t_exp * 1e3:.3f} ms", fontsize=10, loc="left")
+    ax_t.legend(fontsize=8, frameon=False, loc="upper left", bbox_to_anchor=(0.0, -0.17), ncol=4)
+    ax_t.spines[["top", "right"]].set_visible(False)
+
+    if perfil is None:
+        # modo global: no hay franjas que mostrar
+        ax_r.axis("off")
+        ax_p.axis("off")
+        ax_r.text(0.0, 0.6, "Modo global: todas las líneas se exponen en la misma ventana, así que no hay franjas.",
+                  fontsize=11, transform=ax_r.transAxes)
+    elif contraste_teo is not None:
+        # rizado: franjas debiles; abajo a la izquierda, cuadro completo menos el mismo cuadro sin rizado
+        dif = foto.astype(int) - ref.astype(int)
+        tope = max(int(np.abs(dif).max()), 1)
+        im = ax_r.imshow(dif, cmap="RdBu_r", vmin=-tope, vmax=tope, interpolation="nearest", aspect="auto")
+        barra = fig.colorbar(im, ax=ax_r, fraction=0.04, pad=0.02)
+        barra.ax.set_title("DN", fontsize=9)
+        barra.ax.yaxis.set_major_locator(MaxNLocator(integer=True))     # DN enteros: etiquetas angostas
+        ax_r.set_title("Cuadro menos el mismo cuadro sin rizado (s = 1)", fontsize=10, loc="left")
+        ax_r.set_xticks([]); ax_r.set_yticks([])
+        # abajo a la derecha: perfil por linea y sinusoide ajustada
+        ax_p.plot(np.arange(len(perfil)), perfil, color=AZUL, lw=1.2, label="luz relativa medida en la imagen")
+        ax_p.axvspan(zona_lum[0], zona_lum[1], color=NAR, alpha=0.35, lw=0, label="líneas de la luminaria")
+        texto = "No hay franjas medibles."
+        if medicion is not None:
+            ax_p.plot(medicion["y"], medicion["ajuste"], color=NAR, lw=1.5, ls="--", label="sinusoide ajustada")
+            texto = (f"ancho medido {medicion['ancho']:.1f} líneas; teoría {ancho_teo:.1f}\n"
+                     f"contraste medido {100 * medicion['contraste']:.2f} %; teoría {100 * contraste_teo:.2f} %")
+        ax_p.set_title(texto, fontsize=10, loc="left")
+        ax_p.set_xlim(0, lec.n_img - 1)
+        ax_p.set_xlabel(f"{unidad} de la imagen")
+        ax_p.set_ylabel("luz relativa a s = 1")
+        ax_p.legend(fontsize=8, frameon=False, loc="upper left", bbox_to_anchor=(0.0, -0.2), ncol=2)
+        ax_p.spines[["top", "right"]].set_visible(False)
+    else:
+        # abajo a la izquierda: recorte ampliado del cuadro, donde hay mas pixeles utiles
+        largo = int(np.clip(3 * ancho_teo if ancho_teo and np.isfinite(ancho_teo) else 150, 60, lec.n_img))
+        zona = _recorte_util(foto, largo, 320) if lec.orientacion == "filas" else _recorte_util(foto, 320, largo)
+        ax_r.imshow(foto[zona], cmap="gray", vmin=0, vmax=255, interpolation="nearest", aspect="auto")
+        ax_r.set_title(f"Recorte ampliado del cuadro (filas {zona[0].start} a {zona[0].stop - 1}, "
+                       f"columnas {zona[1].start} a {zona[1].stop - 1})", fontsize=10, loc="left")
+        ax_r.set_xticks([]); ax_r.set_yticks([])
+        # abajo a la derecha: perfil por linea medido en la imagen
+        lineas = np.arange(len(perfil))
+        ax_p.plot(lineas, perfil, color=AZUL, lw=1.2, label="luz relativa medida en la imagen")
+        sel = zona[0] if lec.orientacion == "filas" else zona[1]
+        ax_p.axvspan(sel.start, sel.stop - 1, color=GRIS, alpha=0.12, lw=0, label="zona del recorte")
+        ax_p.axvspan(zona_lum[0], zona_lum[1], color=NAR, alpha=0.35, lw=0, label="líneas de la luminaria")
+        texto = "No hay franjas medibles."
+        if medicion is not None:
+            ax_p.axhline(medicion["medio"], color=GRIS, lw=0.8, ls="--", label="nivel medio")
+            ax_p.plot(medicion["cruces"], np.full(len(medicion["cruces"]), medicion["medio"]), "o", color=NAR,
+                      ms=4, label="cruces del nivel medio")
+            if np.isfinite(medicion["ancho"]):
+                texto = f"ancho medido {medicion['ancho']:.2f} líneas; teoría {ancho_teo:.2f}"
+                if rampa_teo is not None and np.isfinite(medicion["rampa"]):
+                    texto += f"\nrampa del borde {medicion['rampa']:.2f} líneas; teoría {rampa_teo:.2f}"
+        ax_p.set_title(texto, fontsize=10, loc="left")
+        ax_p.set_xlabel(f"{unidad} de la imagen")
+        ax_p.set_ylabel("luz relativa a s = 1")
+        ax_p.legend(fontsize=8, frameon=False, loc="upper left", bbox_to_anchor=(0.0, -0.2), ncol=2)
+        ax_p.spines[["top", "right"]].set_visible(False)
+
+    fig.text(0.02, -0.03, "Barras: ventana de exposición de 12 líneas de muestra, dibujadas más gruesas que una línea. "
+             "Trazos negros: instante de lectura de cada línea.", fontsize=9, color=GRIS)
+    fig.savefig(ruta, dpi=110, bbox_inches="tight")
     plt.close(fig)

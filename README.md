@@ -21,7 +21,9 @@ pip install -r requirements.txt
 3. Corre: `python simular.py`
 4. Revisa los resultados en la carpeta nueva de `salidas/` o en tu Escritorio de Windows.
 
-Si la exposición es más larga que el intervalo entre cuadros, `simular.py` muestra un aviso.
+Si la exposición es más larga que el intervalo entre cuadros, `simular.py` muestra un aviso. Antes de
+crear la carpeta revisa además que la lectura del sensor quepa en el cuadro (ver `lectura` abajo); si no
+cabe, se detiene y explica por qué.
 También avisa si la vibración se repite dentro del video (1/`df_hz` menor que la duración) o si
 el segundo pico del modo vehículo (`f2_hz`) queda fuera de la banda.
 Para volver a los valores guardados en git: `git checkout -- configuracion.py`.
@@ -51,6 +53,7 @@ Todas las variables están en el diccionario `CONFIG`, cada una con su unidad en
 | `senal` | forma de s(t): `constante`, `parpadeo` o `rizado`, y sus parámetros |
 | `simulacion` | duración del video [s] y luz ambiente [cd/m²] |
 | `vibracion` | `modo`: `"vehiculo"` (LHD), `"pared"` (cámara fija a la roca) o `"ninguna"`. Vehículo: aceleración RMS de cada eje [rad/s² o m/s²], picos `f1_hz` y `f2_hz` [Hz] con su amortiguamiento, parte de la varianza en el segundo pico, caída bajo `f_caida_hz` [Hz] y banda [Hz]. Pared: velocidad RMS [m/s], velocidad de onda en la roca [m/s] y banda [Hz]. Comunes: separación entre frecuencias [Hz] y semilla |
+| `lectura` | cómo lee el sensor cada línea: `perfil` (`"personalizado"` o uno de `perfiles`, que fija resolución, fps posibles y lectura), `modo` (`"global"`, `"rodante"` o `"global_reset"`), `t_fila_s` [s] o `t_lectura_s` [s], `orientacion` (`"filas"` o `"columnas"`), `sentido` (`"directo"` o `"inverso"`), líneas leídas a la vez, líneas del sensor por línea de la imagen (binning o escalado), líneas extra leídas antes y después de la imagen (recorte), y el umbral [cd/m²] y la fracción que definen las zonas iluminadas. Los perfiles traen sus fuentes en comentarios |
 | `desenfoque` | subinstantes por cuadro (`"auto"` o un número fijo), paso máximo de la imagen entre subinstantes [px], máximo de subinstantes y subinstantes de la referencia en la prueba de convergencia |
 | `computo` | cantidad de procesos (`"auto"` o un número), parte de la RAM que se puede usar, RAM por píxel de cada proceso [B/px] y filas por bloque al calcular la escena |
 | `salidas` | carpeta de resultados y carpeta del Escritorio de Windows |
@@ -74,12 +77,17 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
 - `espectro_vibracion.png` (solo con vibración): densidad espectral de aceleración, velocidad y desplazamiento
   o ángulo de cada eje, la pedida (línea continua) y la estimada con Welch sobre la serie simulada (punteada).
   La zona bajo 1 Hz va sombreada.
-- `parametros_usados.json`: copia exacta de `configuracion.py` en esa corrida.
+- `lectura_sensor.png`: diagrama de tiempos de la lectura del sensor en dos cuadros seguidos (la ventana de
+  exposición de cada línea, su lectura y el tiempo muerto), con s(t) encima. Fuera del modo global, abajo hay un
+  recorte ampliado de las franjas y la luz relativa de cada línea medida en la imagen, con las líneas de la luminaria.
+- `parametros_usados.json`: copia exacta de la configuración usada en esa corrida (con el perfil de lectura ya aplicado).
 - `informe.md`: fecha, commit de git, tiempo de cómputo, datos de la escena y de la cámara (fps real,
   intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), vibración (modo y, por eje, aceleración,
   velocidad y desplazamiento o ángulo RMS, porcentaje de la varianza bajo 1 Hz, movimiento y estela esperados
   en la imagen, comparados con lo simulado; el espectro; y la diferencia entre centro proyectado y medido),
-  desenfoque (subinstantes por cuadro, puntos de control, estela y prueba de convergencia),
+  desenfoque (subinstantes por cuadro, puntos de control, estela y prueba de convergencia), lectura del sensor
+  (perfil, modo, t_fila, t_lectura, tiempo muerto, exposición de cada línea, líneas que ocupan la luminaria y el
+  piso y las paredes iluminados, cuántas franjas caben en cada zona y el ancho de franja medido contra la teoría),
   núcleos, RAM y procesos usados, modelos (con referencias y las estimaciones marcadas), limitaciones
   y los datos que habría que pedir a Codelco para reemplazar el modelo de vibración por mediciones.
 
@@ -97,7 +105,8 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
 4. **Superposición** (`senal.py`). Toda la luz viene de la luminaria: L(x, y, t) = s(t) · L0(x, y).
    Cada cuadro es la imagen de luminancia L0 por un número. Sin vibración, L0 se calcula una sola vez;
    con vibración, se calcula con la pose de la cámara en cada cuadro.
-5. **Obturador global** (`sensor.py`). Todos los píxeles se exponen a la vez y acumulan luz durante t_exp.
+5. **Obturador** (`sensor.py`, `lectura.py`). Cada línea acumula luz durante su ventana de exposición; en el
+   modo global todas las líneas comparten la misma ventana de duración t_exp (ver 10).
    Sin movimiento, el factor de cada cuadro es el promedio de s(t) entre el inicio del cuadro y t_exp después.
 6. **Tasa de cuadros inestable** (`sensor.py`). Cada intervalo entre cuadros es 1/fps, con fps elegido al azar
    de `fps_posibles` (igual probabilidad, independiente del intervalo anterior).
@@ -122,7 +131,24 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
    Los puntos de control son la luminaria, lo que se ve en las 4 esquinas (la rotación mueve más los bordes)
    y el punto visible más cercano en profundidad (la traslación mueve f·T/Z píxeles).
 
+10. **Lectura del sensor** (`lectura.py`). Cada línea de lectura n se expone en su propia ventana dentro del
+    cuadro k: global [t_k, t_k + t_exp]; rodante [t_k + d_n, t_k + d_n + t_exp]; global reset
+    [t_k, t_k + t_exp + d_n], con d_n = ⌊n/g⌋·t_fila (g líneas leídas a la vez); la línea se lee en t_k + t_exp + d_n.
+    Una línea de la imagen es el promedio de m líneas del sensor (binning o escalado). El tiempo de lectura es
+    t_lectura = ⌈N_sensor/g⌉·t_fila y el tiempo muerto T_k − t_lectura absorbe la variación del fps, como el
+    blanking vertical de un sensor CMOS. Con una señal cuadrada de frecuencia f, las franjas miden 1/(2·f·t_línea)
+    líneas y cada borde es una rampa de t_exp/t_línea líneas. En los modos rodante y global reset se usa una sola
+    pose por cuadro, la del centro de la ventana de captura (sin desenfoque por movimiento por ahora).
+
 Las limitaciones de la versión con que se hizo cada corrida quedan escritas en su `informe.md`.
+
+## Prueba de las franjas
+
+`python pruebas/franjas_1khz.py celular_1080p60` copia la configuración, cambia en memoria solo la señal
+(onda cuadrada de 1 kHz), la exposición (1/8000 s) y la ganancia, calcula un cuadro con la cámara en reposo y
+compara el ancho de las franjas con 1/(2·f·t_línea) y la rampa del borde con t_exp/t_línea, con tolerancia de 2 %.
+Sin argumento usa la lectura de `configuracion.py`. Termina con código 0 si pasa, 1 si falla y 2 si no aplica
+(por ejemplo, en modo global). Conviene repetirla después de cada cambio.
 
 ## Estructura
 
@@ -138,7 +164,11 @@ tunelocc/
   vibracion.py     vibración de la cámara (representación espectral)
   desenfoque.py    subinstantes de cada cuadro y movimiento dentro de la exposición
   paralelo.py      cálculo de los cuadros en varios procesos, según núcleos y RAM
-  figuras.py       figura explicativa de 4 paneles, movimiento de la luminaria y espectro de la vibración
+  lectura.py       lectura del sensor: perfiles, ventana de cada línea, tiempo muerto y medición de franjas
+  figuras.py       figura explicativa de 4 paneles, movimiento de la luminaria, espectro de la vibración
+                   y diagrama de tiempos de la lectura
+pruebas/
+  franjas_1khz.py  prueba del obturador rodante con una luminaria a 1 kHz
 ```
 
 ## Ejercicios para entenderlo

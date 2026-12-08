@@ -7,6 +7,7 @@ En una carpeta nueva (salidas/AAAA-MM-DD_HHMMSS) guarda:
     como_se_genera_un_cuadro.png    figura explicativa
     movimiento_luminaria.png        cuanto se mueve la luminaria en la imagen y su estela
     espectro_vibracion.png          espectro de la vibracion usada (solo si hay vibracion)
+    lectura_sensor.png              diagrama de tiempos de la lectura del sensor y franjas en la imagen
     parametros_usados.json          copia exacta de la configuracion
     informe.md                      resumen de la corrida
 y copia esa carpeta a Windows (carpeta_windows en configuracion.py).
@@ -31,13 +32,21 @@ from tunelocc import (Tunel, Luminaria, Camara, Vibracion, imagen_luminancia, ce
                       senal, sensor, paralelo, desenfoque)
 from tunelocc.camara import punto_visible_mas_cercano, puntos_vistos
 from tunelocc.vibracion import COMPONENTES, GIROS, welch
-from tunelocc.figuras import figura_cuadro, figura_movimiento, figura_espectro
+from tunelocc.figuras import figura_cuadro, figura_movimiento, figura_espectro, figura_lectura
+from tunelocc.lectura import Lectura, aplicar_perfil, zonas, perfil_por_linea, medir_franjas, ajustar_seno
 
 inicio = time.time()
-c = CONFIG
+c = aplicar_perfil(CONFIG)                       # un perfil de lectura fija resolucion, fps y lectura
 sen = c["sensor"]
 vcfg = c["vibracion"]
 dcfg = c["desenfoque"]
+lcfg = c["lectura"]
+
+# 0. lectura del sensor: tiempos de cada linea; si no caben en el cuadro, no se simula
+lec = Lectura(lcfg, c["camara"]["ancho_px"], c["camara"]["alto_px"])
+errores = lec.verificar(1 / max(sen["fps_posibles"]), sen["t_exp"])
+if errores:
+    raise SystemExit("No se puede simular esta lectura del sensor:\n- " + "\n- ".join(errores))
 
 # 1. carpeta nueva para esta corrida
 nombre = datetime.now().strftime("%Y-%m-%d_%H%M%S")
@@ -58,7 +67,11 @@ print(f"Escena lista: {cam.ancho_px}x{cam.alto_px} px, {int(en_lum.sum())} px ve
 t_cuadros = sensor.tiempos_de_cuadro(c["simulacion"]["duracion_s"], sen["fps_posibles"], sen["semilla"])
 if sen["t_exp"] > 1 / max(sen["fps_posibles"]):
     print("Aviso: la exposicion es mas larga que el intervalo entre cuadros")
-factores = sensor.promedio_en_exposicion(s, t_cuadros, sen["t_exp"])
+if lec.modo == "global":
+    factores = sensor.promedio_en_exposicion(s, t_cuadros, sen["t_exp"])
+else:
+    F_lineas = lec.factores(s, t_cuadros, sen["t_exp"])   # luz de cada linea en cada cuadro (cuadros, lineas)
+    factores = F_lineas.mean(axis=1)                      # promedio de las lineas, para el csv y las figuras
 intervalos = np.diff(t_cuadros, append=np.nan)
 np.savetxt(carpeta / "tiempos_cuadros.csv",
            np.column_stack([np.arange(len(t_cuadros)), t_cuadros, intervalos * 1e3, factores]),
@@ -87,10 +100,15 @@ if vib.activa:
     puntos = np.vstack([centro_lum, puntos_vistos(cam, tunel, esquinas), p_cerca])
     cota, recorrido = desenfoque.movimiento_en_exposicion(cam, vib, t_cuadros, sen["t_exp"], puntos,
                                                            dcfg["n_referencia"])
-    n_sub = desenfoque.n_por_cuadro(cota.max(axis=1), dcfg)
+    n_sub = desenfoque.n_por_cuadro(cota.max(axis=1), dcfg) if lec.modo == "global" else np.ones(n, dtype=int)
 else:
     n_sub = np.ones(n, dtype=int)
-sub = [desenfoque.subinstantes(t_cuadros[k], sen["t_exp"], n_sub[k], s) for k in range(n)]
+if lec.modo == "global":
+    sub = [desenfoque.subinstantes(t_cuadros[k], sen["t_exp"], n_sub[k], s) for k in range(n)]
+else:
+    # rodante y global_reset: una pose por cuadro (centro de la ventana de captura) y luz por linea
+    t_centro = lec.centro_captura(sen["t_exp"])
+    sub = [(np.array([t_cuadros[k] + t_centro]), [lec.forma(F_lineas[k])]) for k in range(n)]
 camaras_sub = desenfoque.camaras_en(cam, vib, np.concatenate([tau for tau, _ in sub]))
 inicio_k = np.concatenate([[0], np.cumsum(n_sub)])        # donde empiezan las camaras de cada cuadro
 tareas = [(camaras_sub[inicio_k[k]:inicio_k[k + 1]], sub[k][1]) for k in range(n)]
@@ -99,19 +117,23 @@ tareas = [(camaras_sub[inicio_k[k]:inicio_k[k + 1]], sub[k][1]) for k in range(n
 n_proc, nucleos, ram = paralelo.cantidad_de_procesos(c["computo"], cam.ancho_px * cam.alto_px, n)
 k_max, k_min = int(np.argmax(factores)), int(np.argmin(factores))
 guardar = {k_max, k_min}                                  # cuadros que se guardan para figuras y pruebas
+k_f = 0                                                   # cuadro en que se miden las franjas
+if lec.modo != "global":
+    guardar.add(k_f)
 if vib.activa:
     # la camara se mueve: escena completa en cada subinstante, repartida entre procesos
     pool = paralelo.abrir(n_proc, tunel, lum, c["simulacion"]["l_ambiente"], sen, cam.direcciones_camara(), filas)
-    k_conv = int(np.argmax(cota.max(axis=1)))             # mas movimiento de los puntos de control
-    k_rec = int(np.argmax(recorrido[:, 0]))               # mas recorrido de la luminaria
-    guardar |= {k_conv, k_rec}
+    if lec.modo == "global":
+        k_conv = int(np.argmax(cota.max(axis=1)))         # mas movimiento de los puntos de control
+        k_rec = int(np.argmax(recorrido[:, 0]))           # mas recorrido de la luminaria
+        guardar |= {k_conv, k_rec}
 
-    def tarea_con(k, N):
-        tau, pesos = desenfoque.subinstantes(t_cuadros[k], sen["t_exp"], N, s)
-        return desenfoque.camaras_en(cam, vib, tau), pesos
+        def tarea_con(k, N):
+            tau, pesos = desenfoque.subinstantes(t_cuadros[k], sen["t_exp"], N, s)
+            return desenfoque.camaras_en(cam, vib, tau), pesos
 
-    referencia = pool.apply_async(paralelo.cuadro, (tarea_con(k_conv, dcfg["n_referencia"]),))
-    sin_desenfoque = pool.apply_async(paralelo.cuadro, (tarea_con(k_rec, 1),))
+        referencia = pool.apply_async(paralelo.cuadro, (tarea_con(k_conv, dcfg["n_referencia"]),))
+        sin_desenfoque = pool.apply_async(paralelo.cuadro, (tarea_con(k_rec, 1),))
     resultados = pool.imap(paralelo.cuadro, tareas)
     print(f"Vibracion activa: {n_proc} procesos ({nucleos} nucleos, {ram / 2**30:.1f} GiB de RAM disponible); "
           f"{int(n_sub.sum())} escenas ({n_sub.mean():.1f} por cuadro)")
@@ -119,7 +141,11 @@ else:
     # camara fija: la escena se calculo una sola vez y cada cuadro es esa imagen por un factor
     n_proc = 1
     fijo = (centro_en_imagen(en_lum), int(en_lum.sum()))
-    resultados = ((sensor.foto(L, f, sen["t_exp"], sen["ganancia"], sen["gamma"]),) + fijo for f in factores)
+    if lec.modo == "global":
+        resultados = ((sensor.foto(L, f, sen["t_exp"], sen["ganancia"], sen["gamma"]),) + fijo for f in factores)
+    else:
+        resultados = ((sensor.foto(L, lec.forma(F), sen["t_exp"], sen["ganancia"], sen["gamma"]),) + fijo
+                      for F in F_lineas)
 centros = np.full((n, 2), np.nan)                # centro de la luminaria medido en cada cuadro [px]
 n_px_lum = np.zeros(n)                           # pixeles que ven la luminaria en cada cuadro
 fotos = {}                                       # cuadros guardados para figuras y pruebas
@@ -133,7 +159,8 @@ for k, (foto, centro, n_lum) in enumerate(resultados):
         print(f"  {k + 1}/{n} cuadros")
 escritor.close()
 if vib.activa:
-    foto_ref, foto_sin = referencia.get()[0], sin_desenfoque.get()[0]
+    if lec.modo == "global":
+        foto_ref, foto_sin = referencia.get()[0], sin_desenfoque.get()[0]
     pool.close()
     pool.join()
 
@@ -147,7 +174,7 @@ dif_max = np.abs(d_proy[validos] - d_med[validos]).max() if validos.any() else n
 
 # 8. pruebas del desenfoque: convergencia y estela de la luminaria
 recortes = None
-if vib.activa:
+if vib.activa and lec.modo == "global":
     dif = np.abs(fotos[k_conv].astype(int) - foto_ref.astype(int))
     uc, vc = d_proy[k_rec] + uv0                          # centro de la luminaria en el cuadro k_rec [px]
     mitad = int(np.ceil(recorrido[k_rec, 0] / 2 + 24))
@@ -163,12 +190,37 @@ if vib.activa:
     recortes = dict(sin=foto_sin[zona], con=fotos[k_rec][zona], k=k_rec, n=int(n_sub[k_rec]),
                     recorrido=float(recorrido[k_rec, 0]))
 
+# 8b. lectura del sensor: zonas de la imagen (camara en reposo) y franjas medidas en el cuadro k_f
+lineas_lum, lineas_ilum = zonas(L, en_lum, lec.orientacion, lcfg["umbral_zona_iluminada_cd_m2"],
+                                lcfg["fraccion_zona_iluminada"])
+f_senal = c["senal"]["parametros"].get("f")               # Hz; None si la senal no es periodica
+ancho_teo = 1 / (2 * f_senal * lec.t_linea_imagen) if f_senal else None   # lineas, ciclo de 50 %
+rampa_teo = sen["t_exp"] / lec.t_linea_imagen             # lineas
+rampa_aplica = c["senal"]["tipo"] == "parpadeo" and bool(f_senal) and sen["t_exp"] < 1 / (2 * f_senal)
+es_rizado = c["senal"]["tipo"] == "rizado"
+# rizado: cada linea promedia 1 + r sin(2 pi f t) en su exposicion => contraste r |sinc(f t_exp)|
+contraste_teo = c["senal"]["parametros"]["r"] * abs(np.sinc(f_senal * sen["t_exp"])) if es_rizado else None
+lineas_con_lum = np.nonzero((en_lum if lec.orientacion == "filas" else en_lum.T).any(axis=1))[0]
+zona_lum = (int(lineas_con_lum.min()), int(lineas_con_lum.max())) if len(lineas_con_lum) else (0, 0)
+perfil = medicion = ref_f = None
+if lec.modo != "global":
+    # referencia: el mismo cuadro con s = 1 (misma pose y misma exposicion de cada linea)
+    L_f = (imagen_luminancia(camaras_sub[inicio_k[k_f]], tunel, lum, l_ambiente=c["simulacion"]["l_ambiente"],
+                             filas_por_bloque=filas)[0] if vib.activa else L)
+    ref_f = sensor.foto(L_f, lec.forma(lec.duracion_relativa(sen["t_exp"])), sen["t_exp"], sen["ganancia"], sen["gamma"])
+    perfil, _ = perfil_por_linea(fotos[k_f], ref_f, lec.orientacion, sen["gamma"], dn_min=lcfg["dn_min_perfil"])
+    if lec.modo == "rodante" and f_senal:
+        medicion = ajustar_seno(perfil) if es_rizado else medir_franjas(perfil)
+
 # 9. figuras y copia de los parametros
 figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen,
               carpeta / "como_se_genera_un_cuadro.png", fotos, vib.activa)
 figura_movimiento(t_cuadros, d_proy, d_med, carpeta / "movimiento_luminaria.png", recortes)
 if vib.activa:
     figura_espectro(vib, espectro_medido, carpeta / "espectro_vibracion.png")
+figura_lectura(lec, t_cuadros, sen["t_exp"], s, fotos[k_f] if lec.modo != "global" else fotos[k_max], perfil,
+               medicion, ancho_teo, rampa_teo if rampa_aplica else None, lcfg["perfil"], zona_lum,
+               carpeta / "lectura_sensor.png", ref=ref_f, contraste_teo=contraste_teo)
 with open(carpeta / "parametros_usados.json", "w", encoding="utf-8") as fh:
     json.dump(c, fh, indent=2, ensure_ascii=False)
 
@@ -259,12 +311,13 @@ promedio de sus subinstantes):
 - Vertical: RMS {rms(d_proy[:, 1]):.2f} px, máximo {np.abs(d_proy[:, 1]).max():.2f} px.
 - Píxeles que ven la luminaria: entre {n_px_lum.min():.0f} y {n_px_lum.max():.0f} según el cuadro ({int(en_lum.sum())} en reposo).
 - Comprobación: diferencia máxima entre el centro proyectado y el centro medido en la imagen: {dif_max:.2f} px."""
-    modo = (f"automático (paso {dcfg['paso_px']} px, máximo {dcfg['n_max']})" if dcfg["n_subinstantes"] == "auto"
-            else f"fijo ({dcfg['n_subinstantes']})")
-    al_maximo = int((n_sub >= dcfg["n_max"]).sum()) if dcfg["n_subinstantes"] == "auto" else 0
-    aviso_ref = ("\n- Aviso: la referencia tiene menos del doble de subinstantes que el cuadro probado; "
-                 "sube n_referencia." if n_sub[k_conv] > dcfg["n_referencia"] / 2 else "")
-    texto_desenfoque = f"""- Subinstantes por cuadro: {modo}; promedio {n_sub.mean():.1f}, mínimo {n_sub.min()}, máximo {n_sub.max()}; {int(n_sub.sum())} escenas en total.
+    if lec.modo == "global":
+        modo = (f"automático (paso {dcfg['paso_px']} px, máximo {dcfg['n_max']})" if dcfg["n_subinstantes"] == "auto"
+                else f"fijo ({dcfg['n_subinstantes']})")
+        al_maximo = int((n_sub >= dcfg["n_max"]).sum()) if dcfg["n_subinstantes"] == "auto" else 0
+        aviso_ref = ("\n- Aviso: la referencia tiene menos del doble de subinstantes que el cuadro probado; "
+                     "sube n_referencia." if n_sub[k_conv] > dcfg["n_referencia"] / 2 else "")
+        texto_desenfoque = f"""- Subinstantes por cuadro: {modo}; promedio {n_sub.mean():.1f}, mínimo {n_sub.min()}, máximo {n_sub.max()}; {int(n_sub.sum())} escenas en total.
 - Cuadros que llegaron al máximo de subinstantes (en ellos el paso supera {dcfg['paso_px']} px): {al_maximo}.
 - Puntos de control: centro de la luminaria; lo que se ve en las 4 esquinas de la imagen; y el punto visible
   más cercano en profundidad, en el píxel (fila {px_cerca[0]}, col {px_cerca[1]}), a Z = {z_cerca:.2f} m sobre el eje óptico.
@@ -278,6 +331,9 @@ promedio de sus subinstantes):
   píxeles distintos: {int((dif > 0).sum())}, de ellos con más de 2 DN: {int((dif > 2).sum())}.
   (En los extremos de la estela el resultado es todo o nada: la luminaria está muy por sobre la saturación y
   un píxel que toca un instante satura. Al subir N baja la cantidad de esos píxeles, no el tamaño del error.){aviso_ref}"""
+    else:
+        texto_desenfoque = (f"No se aplica en modo {lec.modo}: todas las líneas usan la pose del cuadro (centro de "
+                            "la ventana de captura), sin subinstantes. El desenfoque por línea va en el paso 3b.")
 else:
     texto_vibracion = 'Apagada (modo "ninguna" o todas las amplitudes en 0): la escena se calcula una sola vez.'
     texto_desenfoque = "Sin vibración no hay movimiento dentro de la exposición."
@@ -346,7 +402,93 @@ if vib.activa:
      time averaging over short, modified periodograms. IEEE Transactions on Audio and Electroacoustics 15(2):70-73.
      https://doi.org/10.1109/TAU.1967.1161901"""
 archivos = ("video.mp4, tiempos_cuadros.csv, como_se_genera_un_cuadro.png, movimiento_luminaria.png, "
-            + ("espectro_vibracion.png, " if vib.activa else "") + "parametros_usados.json, informe.md")
+            + ("espectro_vibracion.png, " if vib.activa else "") + "lectura_sensor.png, parametros_usados.json, informe.md")
+
+# textos de la lectura del sensor
+unidad = "filas" if lec.orientacion == "filas" else "columnas"
+confianza = ("valores propios de configuracion.py" if lcfg["perfil"] == "personalizado"
+             else f"confianza: {lcfg['perfiles'][lcfg['perfil']]['confianza']}. Fuentes en los comentarios de configuracion.py")
+muerto = np.diff(t_cuadros) - lec.t_lectura                # s, tiempo muerto de cada cuadro
+exp_lineas = lec.ventanas(sen["t_exp"])[1]
+texto_exp = (f"{exp_lineas.min() * 1e3:.3f} ms en todas las líneas" if np.ptp(exp_lineas) == 0 else
+             f"de {exp_lineas.min() * 1e3:.3f} ms (primera línea leída) a {exp_lineas.max() * 1e3:.3f} ms (última)")
+if lec.modo == "global":
+    texto_pose = "la de los subinstantes de cada cuadro (ver Desenfoque por movimiento)"
+else:
+    texto_pose = (f"una por cuadro, la del centro de la ventana de captura ({lec.centro_captura(sen['t_exp']) * 1e3:.3f} ms "
+                  "después del inicio del cuadro), igual para todas las líneas")
+texto_lectura = f"""- Perfil: {lcfg['perfil']}; {confianza}.
+- Modo {lec.modo}; lectura por {lec.orientacion}, sentido {lec.sentido}; {lec.g} línea(s) del sensor leída(s) a la vez;
+  {lec.m} línea(s) del sensor por línea de la imagen; {lec.antes} línea(s) extra antes y {lec.despues} después de la imagen.
+- t_fila = {lec.t_fila * 1e6:.3f} µs; tiempo entre líneas de la imagen t_línea = {lec.t_linea_imagen * 1e6:.3f} µs;
+  lectura del cuadro t_lectura = {lec.t_lectura * 1e3:.3f} ms ({lec.n_sensor} líneas del sensor).
+- Tiempo muerto (período del cuadro menos t_lectura): mínimo {muerto.min() * 1e3:.3f} ms, máximo {muerto.max() * 1e3:.3f} ms.
+- Exposición de cada línea: {texto_exp}.
+- Pose de la cámara: {texto_pose}.""" + ("" if lec.modo == "global" else """
+- En `tiempos_cuadros.csv`, la columna factor es el promedio de las líneas del cuadro.""")
+umbral, fraccion = lcfg["umbral_zona_iluminada_cd_m2"], lcfg["fraccion_zona_iluminada"]
+texto_zonas = (f"- Luminaria: {lineas_lum} {unidad}. Piso y paredes iluminados (L ≥ {umbral:g} cd/m² en al menos "
+               f"{100 * fraccion:.0f} % de la línea, sin contar la luminaria): {lineas_ilum} {unidad}.")
+if lec.modo == "rodante" and f_senal:
+    texto_zonas += (f"\n- Ancho teórico de franja: 1/(2·f·t_línea) = 1/(2 · {f_senal:g} Hz · {lec.t_linea_imagen * 1e6:.3f} µs) "
+                    f"= {ancho_teo:.2f} {unidad}. Caben {lineas_lum / ancho_teo:.2f} franjas en la luminaria y "
+                    f"{lineas_ilum / ancho_teo:.2f} en piso y paredes.")
+    if es_rizado:
+        texto_zonas += (f"\n- Contraste teórico de las franjas ((máx − mín)/(máx + mín) de la luz de cada línea): "
+                        f"r·|sinc(f·t_exp)| = {c['senal']['parametros']['r']:g} · |sinc({f_senal:g} Hz · "
+                        f"{sen['t_exp'] * 1e3:.3f} ms)| = {100 * contraste_teo:.3f} %.")
+    if es_rizado and medicion is not None:
+        dif_ancho = 100 * (medicion["ancho"] / ancho_teo - 1)
+        dif_c = (f"{100 * (medicion['contraste'] / contraste_teo - 1):+.2f} % respecto de la teoría"
+                 if contraste_teo > 1e-9 else "teoría 0, porque la exposición es un múltiplo de 1/f; lo que queda, "
+                 "del orden de r/200, viene de promediar s(t) con 200 muestras (ver Limitaciones)")
+        dif_dn = int(np.abs(fotos[k_f].astype(int) - ref_f.astype(int)).max())
+        texto_zonas += (f"\n- Medido en el cuadro {k_f} (sinusoide de período libre ajustada a {medicion['n']} {unidad} con "
+                        f"píxeles de al menos {lcfg['dn_min_perfil']} DN): ancho {medicion['ancho']:.2f} {unidad} "
+                        f"({dif_ancho:+.2f} %), contraste {100 * medicion['contraste']:.3f} % ({dif_c}); error rms del "
+                        f"ajuste {100 * medicion['rms']:.3f} %.\n- Las franjas cambian el cuadro {k_f} en hasta {dif_dn} DN "
+                        f"respecto del mismo cuadro sin rizado (ver la figura).")
+    elif not es_rizado and medicion is not None and np.isfinite(medicion["ancho"]):
+        dif_ancho = 100 * (medicion["ancho"] / ancho_teo - 1)
+        texto_zonas += (f"\n- Medido en el cuadro {k_f}: ancho {medicion['ancho']:.2f} {unidad} (mediana de "
+                        f"{medicion['n_anchos']} franjas), {dif_ancho:+.2f} % respecto de la teoría.")
+        if rampa_aplica and np.isfinite(medicion["rampa"]):
+            dif_rampa = 100 * (medicion["rampa"] / rampa_teo - 1)
+            texto_zonas += (f" Rampa de los bordes: {medicion['rampa']:.2f} {unidad} (mediana de {medicion['n_rampas']}), "
+                            f"contra t_exp/t_línea = {rampa_teo:.2f} ({dif_rampa:+.2f} %).")
+    else:
+        if ancho_teo > lec.n_img:
+            razon = f"el ancho teórico ({ancho_teo:.0f} {unidad}) supera la imagen ({lec.n_img} {unidad})"
+        elif es_rizado:
+            razon = (f"no hay suficientes {unidad} con píxeles de al menos {lcfg['dn_min_perfil']} DN, o el período "
+                     "no queda determinado")
+        elif sen["t_exp"] >= 1 / f_senal:
+            razon = "la exposición dura un período de la señal o más, así que cada línea la promedia casi entera"
+        else:
+            razon = "el contraste entre líneas es demasiado bajo"
+        texto_zonas += f"\n- No hay franjas medibles en el cuadro {k_f}: {razon}."
+elif lec.modo == "global_reset" and f_senal:
+    texto_zonas += ("\n- En global_reset todas las líneas parten juntas y cada una integra desde el inicio del cuadro: "
+                    "no hay franjas de ancho fijo, y su contraste cae a lo largo del cuadro.")
+elif lec.modo == "global":
+    texto_zonas += "\n- Modo global: todas las líneas se exponen juntas y no hay franjas."
+else:
+    texto_zonas += "\n- La señal no es periódica: no se calcula ancho de franja."
+if es_rizado:
+    modelo_senal = f"""11. Rizado de la luminaria: s(t) = 1 + r·sin(2πft), con f = {f_senal:g} Hz (red de 50 Hz rectificada) y
+    r = {c['senal']['parametros']['r']:g}, el porcentaje de parpadeo (máx − mín)/(máx + mín). El valor de r es una ESTIMACIÓN para
+    un driver LED razonable: IEEE Std 1789-2015 considera bajo riesgo hasta 0.08·f % (8 % a 100 Hz) y sin efecto
+    observable hasta 0.0333·f % (3.33 % a 100 Hz); en ensayos de Cree (TEMPO), cerca de un cuarto de las
+    luminarias LED no tenía rizado y un 69 % de las de 100 Hz quedaba bajo 20 %.
+    Referencias:
+    - IEEE Std 1789-2015, Recommended Practices for Modulating Current in High-Brightness LEDs for Mitigating
+      Health Risks to Viewers.
+    - Cree, Flicker happens. But does it have to?: https://www.mouser.com/applications/flicker-happens-lighting/"""
+else:
+    modelo_senal = ""
+modelo_obturador = ("5. Obturador global: todos los píxeles se exponen a la vez y acumulan luz durante t_exp (ver 9 y 10)."
+                    if lec.modo == "global" else
+                    f"5. Obturador {lec.modo}: cada línea acumula luz durante su propia ventana de exposición (ver 10).")
 
 informe = f"""# Informe de simulación tunel-occ
 
@@ -371,6 +513,14 @@ informe = f"""# Informe de simulación tunel-occ
 Nota: `video.mp4` se reproduce a {max(sen['fps_posibles'])} fps constantes; los instantes reales de cada
 cuadro están en `tiempos_cuadros.csv`, como en un video de celular con tasa variable.
 
+## Lectura del sensor
+{texto_lectura}
+
+Zonas de la imagen (cámara en reposo) y franjas:
+{texto_zonas}
+
+![Lectura del sensor](lectura_sensor.png)
+
 ## Vibración de la cámara
 {texto_vibracion}
 
@@ -386,7 +536,7 @@ cuadro están en `tiempos_cuadros.csv`, como en un video de celular con tasa var
 2. Luminaria lambertiana: I0 = flujo/π; luminancia L = I0/área.
 3. Iluminancia: E = I0·cos θe·cos θi / r²; superficies lambertianas: L = ρ·E/π.
 4. Superposición: L(x, y, t) = s(t)·L0(x, y), con L0 calculada para la pose de la cámara en cada instante.
-5. Obturador global: todos los píxeles se exponen a la vez y acumulan luz durante t_exp (ver 9).
+{modelo_obturador}
 6. Tasa de cuadros inestable: cada intervalo entre cuadros es 1/fps, con fps elegido al azar de {sen['fps_posibles']}
    (igual probabilidad, independiente del intervalo anterior; semilla {sen['semilla']}).
 7. Sensor: respuesta lineal, saturación en 255, gamma y cuantización a 8 bits.
@@ -411,9 +561,50 @@ cuadro están en `tiempos_cuadros.csv`, como en un video de celular con tasa var
    Puntos de control: el desplazamiento por rotación es casi igual en toda la imagen y crece hacia los bordes
    (esquinas); el desplazamiento por traslación es f·T/Z y es mayor en el punto visible más cercano en profundidad Z
    (para superficies planas, ese punto siempre está en el borde de la imagen); y la luminaria, que lleva la señal.
+10. Lectura del sensor ({lcfg['perfil']}, modo {lec.modo}). Cada línea de lectura n (fila o columna, en el orden en que el
+    sensor la lee) se expone en su propia ventana dentro del cuadro k: global [t_k, t_k + t_exp]; rodante
+    [t_k + d_n, t_k + d_n + t_exp]; global_reset [t_k, t_k + t_exp + d_n], con d_n = ⌊n/g⌋·t_fila (g líneas leídas
+    a la vez). En los tres modos la línea se lee en t_k + t_exp + d_n.
+    Una línea de la imagen junta m líneas del sensor (binning o escalado) y vale su promedio:
+    DN = sensor(ganancia·L0·(1/m)·Σ_q ∫ s(t) dt), cada integral sobre la ventana de su línea del sensor,
+    calculada como la duración por el promedio de 200 muestras de s(t).
+    t_lectura = ⌈N_sensor/g⌉·t_fila, y el período del cuadro es T_k = t_lectura + t_muerto,k: el tiempo muerto
+    absorbe la variación del fps. Por qué: en un sensor CMOS, el tiempo de fila es el largo de línea en ciclos de
+    reloj (line_length_pck, o HTS) dividido por el reloj de píxel, y el período del cuadro es el total de líneas
+    del cuadro (frame_length_lines, o VTS) por ese tiempo de fila, con frame_length_lines = filas activas + blanking
+    vertical (onsemi AR0330CM, "Sensor frame rate"). Con el tiempo de fila fijo, el fps cambia con el blanking
+    vertical. Que un celular varíe su fps de esa forma, y no cambiando el reloj, es una ESTIMACIÓN.
+    Franjas con una señal cuadrada de frecuencia f y ciclo de 50 %: ancho 1/(2·f·t_línea) líneas, con
+    t_línea = m·t_fila/g el tiempo entre líneas de la imagen; cada borde es una rampa de t_exp/t_línea líneas.
+    Con un rizado s(t) = 1 + r·sin(2πft), cada línea promedia s(t) en su ventana:
+    s̄ = 1 + r·sinc(f·t_exp)·sin(2πf·(t_k + d_n + t_exp/2)), con sinc(x) = sin(πx)/(πx). Las franjas son senoidales,
+    de ancho 1/(2·f·t_línea) líneas y contraste r·|sinc(f·t_exp)|, que se anula si t_exp es múltiplo de 1/f: por eso
+    el antibanding de 50 Hz de las cámaras expone en múltiplos de 10 ms (Luxonis, CameraControl; libcamera,
+    AeFlickerPeriod). Para medirlas se ajusta al perfil por línea una sinusoide de período libre: para cada
+    período, nivel, coseno y seno salen por mínimos cuadrados lineales (ajuste de 3 parámetros, IEEE Std 1057), y
+    el período es el de menor error (ajuste de 4 parámetros por mínimos cuadrados no lineales; Händel, IEEE Trans.
+    Instrum. Meas. 49(6), 2000). Solo se usan píxeles con al menos {lcfg['dn_min_perfil']} DN: redondear a 8 bits
+    cambia la luz lineal de un píxel hasta γ·0.5/DN.
+    Pose: en global, la de los subinstantes (ver 9); en rodante y global_reset, una sola pose por cuadro, la del
+    centro de la ventana de captura (desde el primer inicio de exposición hasta el último fin): si la pose cambia
+    en forma aproximadamente lineal dentro del cuadro, el centro hace mínimo el error máximo de usar una sola pose.
+    Referencias:
+    - Basler, Electronic Shutter Types: https://docs.baslerweb.com/electronic-shutter-types
+    - FLIR, Sensor Shutter Type: https://softwareservices.flir.com/BFS-U3-23S6/latest/40-Installation/Readout.htm
+    - onsemi, AR0330CM, hoja de datos, "Sensor frame rate": https://www.omo-ic.com/pdf/711935/AR0330CM1C00SHAA0-DP2/P34-P36.html
+    - Android, CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW:
+      https://developer.android.com/reference/android/hardware/camera2/CaptureResult#SENSOR_ROLLING_SHUTTER_SKEW
+    - Valores de los perfiles: fuentes en los comentarios de configuracion.py.
+    - Luxonis, CameraControl (antibanding en múltiplos de 10 ms con red de 50 Hz):
+      https://docs.luxonis.com/projects/api/en/develop/components/messages/camera_control/
+    - libcamera, controles AeFlickerMode y AeFlickerPeriod (10000 µs para red de 50 Hz):
+      https://lists.libcamera.org/pipermail/libcamera-devel/2023-July/038615.html
+    - IEEE Std 1057, Digitizing Waveform Recorders (ajuste de sinusoide de 3 y 4 parámetros); Händel, P. (2000).
+      Properties of the IEEE-STD-1057 four-parameter sine wave fit algorithm. IEEE Trans. Instrum. Meas. 49(6), 1189-1193.
+{modelo_senal}
 
 ## Limitaciones de esta versión
-Sin ruido del sensor, sin obturador rodante, sin desenfoque óptico (todo está enfocado), sin sombras ni rebotes
+Sin ruido del sensor, sin desenfoque óptico (todo está enfocado), sin sombras ni rebotes
 reales (solo una luz ambiente uniforme, que también cambia con s(t)), luminaria tratada como punto al iluminar, sin polvo.
 Un solo rayo por píxel, sin promediar sobre su área: los bordes de la luminaria quedan en escalones
 y su tamaño en píxeles se redondea.
@@ -432,9 +623,21 @@ incluye tronaduras ni eventos sísmicos (transitorios), y la velocidad y la band
 Nada de esto se midió en El Teniente.
 En los extremos de la estela de una luminaria saturada, el valor de un píxel depende de si algún subinstante lo
 alcanza; ahí el error es de hasta 255 DN en unos pocos píxeles (ver convergencia).
+Lectura del sensor: en rodante y global_reset se usa una sola pose por cuadro, así que se pierde el desenfoque por
+movimiento; el paso 3b dará pose y subinstantes por línea. El promedio de s(t) en cada ventana usa 200 muestras: con
+exposición larga y señal rápida habría aliasing. Antes del paso de datos se cambiará por la integral exacta, que
+tiene forma cerrada para señales por tramos (OOK, Manchester) y para el rizado senoidal. El binning y el escalado
+se modelan como el promedio de las m líneas del sensor; no hay HDR intercalado, lectura con saltos de línea ni ruido
+de lectura. Los valores de los perfiles son típicos, no medidos en la cámara de la tesis.
+Rizado: es una sinusoide pura (un driver real tiene armónicos y su forma depende del condensador y de la carga) y
+r no se midió. Las franjas se miden en un solo cuadro y solo con píxeles de al menos {lcfg['dn_min_perfil']} DN; sin ruido
+del sensor, el redondeo a 8 bits no se promedia en zonas uniformes y deja un error de hasta unos 3 % en el ancho
+y el contraste medidos. Una exposición que no es múltiplo de 10 ms supone exposición manual (como una app de OCC);
+con exposición automática y antibanding de 50 Hz, un celular usaría múltiplos de 10 ms y las franjas de 100 Hz
+desaparecerían.
 
 ## Datos para pedir a Codelco
-Para reemplazar este modelo por espectros medidos (paso futuro):
+Para reemplazar estos modelos por mediciones (pasos futuros):
 1. Modo vehículo: una medición con IMU (acelerómetro y giroscopio de 3 ejes) montada rígidamente en un LHD, en el
    lugar donde iría la cámara (techo de la cabina o del canopy).
    - Muestreo de al menos 200 Hz (para cubrir hasta 80 Hz con margen) y series crudas, sin ponderar ni filtrar.
@@ -444,6 +647,9 @@ Para reemplazar este modelo por espectros medidos (paso futuro):
    (unidad sísmica de El Teniente: https://www.codelco.com/en/unidad-sismica-de-el-teniente-mejora-sistemas-y-optimiza-tiempos-de).
    - Velocidades en 3 ejes, con la frecuencia de muestreo y la respuesta del sensor.
    - Periodos sin tronadura y periodos con tronaduras o eventos sísmicos.
+3. Luminarias: modelo de la luminaria y de su driver, y una medición del parpadeo en el lugar (porcentaje de
+   parpadeo y forma de onda, con un medidor de parpadeo o un fotodiodo muestreado a 2 kHz o más), para
+   reemplazar r y la forma senoidal.
 
 ## Archivos
 {archivos}

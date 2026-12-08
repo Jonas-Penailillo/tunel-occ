@@ -27,18 +27,108 @@ CONFIG = {
     },
     "sensor": {
         "fps_posibles": [59, 60],      # cuadros/s; cada intervalo se elige al azar entre estas tasas
-        "t_exp": 1 / 60,               # s, exposicion; no debe superar 1/max(fps_posibles)
-        "ganancia": 3000.0,            # DN/((cd/m^2)*s): DN = ganancia * L * factor * t_exp
+        "t_exp": 1 / 500,              # s, exposicion; no debe superar 1/max(fps_posibles). 1/500 s supone
+                                       # exposicion manual (como una app de OCC con Camera2). Con exposicion
+                                       # automatica y antibanding de 50 Hz el celular usaria multiplos de 10 ms
+                                       # y las franjas del rizado de 100 Hz desaparecerian (ESTIMACION)
+        "ganancia": 25000.0,           # DN/((cd/m^2)*s): DN = ganancia * L * factor * t_exp. Con 1/500 s da
+                                       # el mismo brillo que 3000 con 1/60 s (como subir el ISO)
         "gamma": 2.2,                  # sin unidad; 1.0 = lineal, 2.2 = como una camara comun
         "semilla": 1,                  # sin unidad; misma semilla = mismos tiempos de cuadro
     },
+    "lectura": {
+        # como lee el sensor cada linea de la imagen (ver tunelocc/lectura.py)
+        "perfil": "celular_1080p60",   # "personalizado" (valores de abajo) o un nombre de "perfiles";
+                                       # un perfil fija resolucion, fps posibles y lectura (no la exposicion,
+                                       # la ganancia ni la senal)
+        "modo": "global",              # "global", "rodante" o "global_reset"
+        "t_fila_s": 10e-6,             # s, desfase entre una lectura de lineas del sensor y la siguiente
+        "t_lectura_s": None,           # s, alternativa: tiempo total de lectura del cuadro (si no es None,
+                                       # reemplaza a t_fila_s: t_fila = t_lectura / lecturas por cuadro)
+        "orientacion": "filas",        # "filas" o "columnas" (celular grabando en vertical)
+        "sentido": "directo",          # "directo" (arriba a abajo o izquierda a derecha) o "inverso"
+        "lineas_por_grupo": 1,         # lineas del sensor leidas a la vez (1, 2 o 4)
+        "lineas_sensor_por_linea_imagen": 1,  # m: lineas del sensor que forman una linea de la imagen
+                                       # (binning o escalado; la linea de la imagen es su promedio)
+        "lineas_extra_antes": 0,       # lineas del sensor leidas antes de la ventana de la imagen (recorte)
+        "lineas_extra_despues": 0,     # lineas del sensor leidas despues de la ventana de la imagen
+        "umbral_zona_iluminada_cd_m2": 1.0,   # cd/m^2: una linea es de piso o pared iluminados si al menos
+        "fraccion_zona_iluminada": 0.2,       # esta fraccion de sus pixeles (sin la luminaria) supera el umbral
+        "dn_min_perfil": 100,          # DN; para medir franjas solo se usan pixeles con al menos este valor en el
+                                       # cuadro y en la referencia: redondear a 8 bits cambia la luz lineal de
+                                       # un pixel hasta gamma*0.5/DN (1.1 % con 100 DN y gamma 2.2)
+        "perfiles": {
+            # Valores tipicos de cada tipo de camara. Los modelos nombrados son solo la fuente de los valores.
+            # Donde t_fila se estima del fps maximo, se supone tiempo muerto nulo: es una cota superior.
+            "celular_1080p60": {
+                # Fuentes: Narasimman y Alphones, arXiv 2504.10224 (2025): 8 us y 13 us por linea en las camaras
+                # frontales de un Redmi Note 9 Pro y una Galaxy Tab S7 (no dicen como se midio); arXiv 2605.29118:
+                # 6.58 us por fila en un celular. Cota: a 60 fps, 1080 filas en 16.7 ms => t_fila <= 15.4 us.
+                # Confianza media-baja: cambia con el modelo y el modo de video.
+                "confianza": "media-baja",
+                "ancho_px": 1920, "alto_px": 1080,       # px
+                "fps_posibles": [59, 60],                # cuadros/s
+                "modo": "rodante",
+                "t_fila_s": 10e-6,                       # s (ESTIMACION, dentro de lo medido)
+                "orientacion": "filas", "sentido": "directo",
+                "lineas_por_grupo": 1, "lineas_sensor_por_linea_imagen": 1,
+                "lineas_extra_antes": 0, "lineas_extra_despues": 0,
+            },
+            "industrial_global": {
+                # Fuente: Basler acA1920-155um (Sony IMX174): obturador global, 1920 x 1200, 164 fps
+                # (docs.baslerweb.com/aca1920-155um). t_fila <= 1/(164*1200) = 5.08 us (estimado del fps).
+                # Confianza alta para el tipo de obturador y el fps; media para t_fila.
+                "confianza": "alta (obturador y fps); media (t_fila)",
+                "ancho_px": 1920, "alto_px": 1200,       # px
+                "fps_posibles": [164],                   # cuadros/s (camara industrial: fps estable)
+                "modo": "global",
+                "t_fila_s": 5.0e-6,                      # s (ESTIMACION, bajo la cota de 5.08 us)
+                "orientacion": "filas", "sentido": "directo",
+                "lineas_por_grupo": 1, "lineas_sensor_por_linea_imagen": 1,
+                "lineas_extra_antes": 0, "lineas_extra_despues": 0,
+            },
+            "industrial_global_reset": {
+                # Fuente: Basler acA2500-14um (onsemi MT9P031): rolling shutter con modo global reset release,
+                # 2592 x 1944, 14 fps en modo libre (docs.baslerweb.com/daa2500-14um; manual Basler ace USB 3.0,
+                # AW00123402000). t_fila <= 1/(14*1944) = 36.7 us (estimado del fps).
+                # En global reset la exposicion y la lectura deben caber en el periodo: por eso 10 fps.
+                # Confianza media-baja.
+                "confianza": "media-baja",
+                "ancho_px": 2592, "alto_px": 1944,       # px
+                "fps_posibles": [10],                    # cuadros/s (ESTIMACION: bajo el maximo de 14 fps)
+                "modo": "global_reset",
+                "t_fila_s": 36e-6,                       # s (ESTIMACION, bajo la cota de 36.7 us)
+                "orientacion": "filas", "sentido": "directo",
+                "lineas_por_grupo": 1, "lineas_sensor_por_linea_imagen": 1,
+                "lineas_extra_antes": 0, "lineas_extra_despues": 0,
+            },
+            "alta_velocidad": {
+                # Fuente: Kron Technologies Chronos 1.4: obturador global electronico, 1280 x 1024 a 1069 fps,
+                # exposicion de 1/fps a 1 us (hoja de datos). t_fila <= 1/(1069*1024) = 0.913 us (estimado del fps).
+                # Confianza alta para el tipo de obturador y el fps; media para t_fila.
+                "confianza": "alta (obturador y fps); media (t_fila)",
+                "ancho_px": 1280, "alto_px": 1024,       # px
+                "fps_posibles": [1069],                  # cuadros/s
+                "modo": "global",
+                "t_fila_s": 0.9e-6,                      # s (ESTIMACION, bajo la cota de 0.913 us)
+                "orientacion": "filas", "sentido": "directo",
+                "lineas_por_grupo": 1, "lineas_sensor_por_linea_imagen": 1,
+                "lineas_extra_antes": 0, "lineas_extra_despues": 0,
+            },
+        },
+    },
     "senal": {
-        "tipo": "parpadeo",            # constante, parpadeo o rizado (ver senal.py)
+        "tipo": "rizado",              # constante, parpadeo o rizado (ver senal.py)
         # parametros segun el tipo:
         #   constante: ninguno ({})
         #   parpadeo:  f [Hz] y m [sin unidad]; s(t) va de 1 - m a 1 + m
         #   rizado:    f [Hz] y r [sin unidad]; s(t) va de 1 - r a 1 + r
-        "parametros": {"f": 1.0, "m": 0.8},
+        # Rizado por defecto: red de 50 Hz rectificada => 100 Hz. r = 0.05 es un 5 % de parpadeo
+        # ((max - min)/(max + min)), una ESTIMACION para un driver LED razonable: IEEE 1789-2015 considera
+        # bajo riesgo hasta 0.08*f = 8 % y sin efecto observable hasta 0.0333*f = 3.33 % a 100 Hz; en
+        # ensayos de Cree (TEMPO) cerca de un cuarto de las luminarias LED no tenia rizado y un 69 % de las de
+        # 100 Hz quedaba bajo 20 %. No esta medido en El Teniente.
+        "parametros": {"f": 100.0, "r": 0.05},
     },
     "simulacion": {
         "duracion_s": 10.0,            # s, duracion del video
