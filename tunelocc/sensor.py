@@ -28,12 +28,6 @@ def foto(L, factor, t_exp, ganancia, gamma=1.0):
     return np.round(255 * x ** (1 / gamma)).astype(np.uint8)
 
 
-def video(L, senal, fps, duracion, t_exp, ganancia, gamma=1.0):
-    """Lista de cuadros (uint8) de una camara con obturador global."""
-    t_cuadros = np.arange(int(round(duracion * fps))) / fps
-    factores = promedio_en_exposicion(senal, t_cuadros, t_exp)
-    return [foto(L, f, t_exp, ganancia, gamma) for f in factores], t_cuadros, factores
-
 def tiempos_de_cuadro(duracion, fps_posibles, semilla=1):
     """Instantes [s] en que parte cada cuadro con una tasa de cuadros inestable.
 
