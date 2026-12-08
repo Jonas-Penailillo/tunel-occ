@@ -85,7 +85,7 @@ informe = f"""# Informe de simulación tunel-occ
 
 ## Escena
 - Túnel de {tunel.ancho} m × {tunel.alto} m; reflectancias: piso {tunel.rho_piso}, paredes {tunel.rho_paredes}.
-- Luminaria de {lum.flujo_lm:.0f} lm a z = {lum.z} m: I0 = {lum.intensidad_cd:.0f} cd, luminancia {lum.luminancia:,.0f} cd/m².
+- Luminaria de {lum.flujo_lm:.0f} lm a z = {lum.z} m (valores con s(t) = 1): I0 = {lum.intensidad_cd:.0f} cd, luminancia {lum.luminancia:.0f} cd/m².
 - Cámara en {tuple(cam.posicion)} m, inclinación {cam.inclinacion_deg}°, campo de visión {cam.fov_h_deg}°.
 
 ## Cámara y video
@@ -101,16 +101,20 @@ Nota: `video.mp4` se reproduce a {max(sen['fps_posibles'])} fps constantes; los 
 cuadro están en `tiempos_cuadros.csv`, como en un video de celular con tasa variable.
 
 ## Modelos usados
-1. Cámara estenopeica (pinhole) y trazado de rayos contra los planos del túnel.
+1. Cámara estenopeica (pinhole) y trazado de rayos contra los planos del túnel: un rayo por el centro de cada píxel.
 2. Luminaria lambertiana: I0 = flujo/π; luminancia L = I0/área.
 3. Iluminancia: E = I0·cos θe·cos θi / r²; superficies lambertianas: L = ρ·E/π.
 4. Superposición: L(x, y, t) = s(t)·L0(x, y).
 5. Obturador global: promedio de s(t) en la exposición de cada cuadro.
-6. Sensor: respuesta lineal, saturación en 255, gamma y cuantización a 8 bits.
+6. Tasa de cuadros inestable: cada intervalo entre cuadros es 1/fps, con fps elegido al azar de {sen['fps_posibles']}
+   (igual probabilidad, independiente del intervalo anterior; semilla {sen['semilla']}).
+7. Sensor: respuesta lineal, saturación en 255, gamma y cuantización a 8 bits.
 
 ## Limitaciones de esta versión
 Sin ruido del sensor, sin obturador rodante, sin desenfoque, sin sombras ni rebotes reales
-(solo luz ambiente constante), luminaria tratada como punto al iluminar, sin polvo.
+(solo una luz ambiente uniforme, que también cambia con s(t)), luminaria tratada como punto al iluminar, sin polvo.
+Un solo rayo por píxel, sin promediar sobre su área: los bordes de la luminaria quedan en escalones
+y su tamaño en píxeles se redondea.
 
 ## Archivos
 video.mp4, tiempos_cuadros.csv, como_se_genera_un_cuadro.png, parametros_usados.json, informe.md

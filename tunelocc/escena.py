@@ -26,7 +26,7 @@ class Luminaria:
     z: float = 10.0             # m, posicion a lo largo del tunel
     largo: float = 0.60         # m, tamano en z
     ancho: float = 0.15         # m, tamano en x
-    flujo_lm: float = 6000.0    # lumenes totales (dato de catalogo)
+    flujo_lm: float = 6000.0    # lm, flujo cuando s(t) = 1 (la senal lo sube o lo baja)
 
     @property
     def intensidad_cd(self):

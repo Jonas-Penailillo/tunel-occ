@@ -37,12 +37,13 @@ def figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen, ruta)
     for z in (0, Z):
         ax.plot([-W, W, W, -W, -W], [z] * 5, [0, 0, H, H, 0], color="#999999", lw=1)
     xl, zl = lum.ancho / 2, lum.largo / 2
+    # la luminaria se dibuja 4 veces mas ancha que la real; a tamano real casi no se ve
     ax.plot_surface(np.array([[-xl, xl], [-xl, xl]]) * 4, np.array([[lum.z - zl] * 2, [lum.z + zl] * 2]),
                     np.full((2, 2), H - 0.02), color=NAR)
     o = np.array(cam.posicion, dtype=float)
     ax.scatter([o[0]], [o[2]], [o[1]], color=AZUL, s=60, depthshade=False)
     ax.text(o[0] + 0.3, o[2], o[1] - 0.6, "cámara", color=AZUL, fontsize=9)
-    ax.text(0.3, lum.z, H + 0.3, "luminaria", color=NAR, fontsize=9)
+    ax.text(0.3, lum.z, H + 0.3, "luminaria\n(4× más ancha)", color=NAR, fontsize=9)
     d = cam.rayos()
     a, b = cam.alto_px, cam.ancho_px
     pix = [(a - 5, b // 2), (int(0.62 * a), int(0.03 * b)), (int(0.62 * a), int(0.97 * b)), (int(0.12 * a), b // 2)]
@@ -67,7 +68,7 @@ def figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen, ruta)
     cb = fig.colorbar(im, ax=ax, fraction=0.035); cb.set_label("luminancia [cd/m²]")
     if en_lum.any():
         jj, ii = np.argwhere(en_lum).mean(axis=0)
-        ax.annotate(f"luminaria: L = I0 / área\n≈ {lum.luminancia:,.0f} cd/m²", (ii, jj),
+        ax.annotate(f"luminaria: L = I0 / área\n≈ {lum.luminancia:.0f} cd/m²", (ii, jj),
                     (ii + 0.1 * b, jj - 0.25 * a), color="white", fontsize=9,
                     arrowprops=dict(arrowstyle="->", color="white"))
     ax.text(0.52 * b, 0.94 * a, "piso y paredes: L = ρ·E/π\nE = I0·cosθe·cosθi / r²", color="white", fontsize=9)
