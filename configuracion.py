@@ -45,17 +45,34 @@ CONFIG = {
         "l_ambiente": 0.05,            # cd/m^2, luz de rebotes (aproximada, uniforme, cambia con s(t))
     },
     "vibracion": {
-        # camara montada en un vehiculo minero; giros y desplazamientos en ejes del tunel
-        # amplitudes RMS (desviacion estandar); todas en 0 = camara fija
-        "rms_cabeceo_deg": 0.3,        # grados, giro en torno a x (positivo: mira mas arriba)
-        "rms_guinada_deg": 0.2,        # grados, giro en torno a y (positivo: mira mas a la derecha)
-        "rms_alabeo_deg": 0.2,         # grados, giro en torno a z (positivo: sube el lado derecho)
-        "rms_lateral_m": 0.005,        # m, desplazamiento en x
-        "rms_vertical_m": 0.010,       # m, desplazamiento en y
-        "rms_longitudinal_m": 0.005,   # m, desplazamiento en z
-        "f0_hz": 2.5,                  # Hz, frecuencia dominante (LHD: 1.6 a 3.15 Hz medido en el asiento)
-        "amortiguamiento": 0.3,        # sin unidad (zeta); mas alto = pico del espectro mas ancho
-        "f_max_hz": 25.0,              # Hz, frecuencia mas alta simulada; debe ser varias veces f0_hz
+        # giros y desplazamientos de la camara en ejes del tunel (giro positivo: cabeceo mira mas
+        # arriba, guinada mira mas a la derecha, alabeo sube el lado derecho)
+        "modo": "vehiculo",            # "vehiculo" (LHD), "pared" (camara fija a la roca) o "ninguna"
+        "vehiculo": {
+            # LHD con la camara rigida en el techo de la cabina o del canopy, mirando al techo del tunel.
+            # Aceleraciones RMS sin ponderar en el chasis (asiento / 1.3; ver informe para las fuentes)
+            "rms_cabeceo_rad_s2": 0.4,     # rad/s^2, giro en torno a x (ESTIMACION: raiz(2)*a_vertical/L, L 3.5 m)
+            "rms_guinada_rad_s2": 0.2,     # rad/s^2, giro en torno a y (ESTIMACION: la mitad del cabeceo)
+            "rms_alabeo_rad_s2": 0.57,     # rad/s^2, giro en torno a z (ESTIMACION: raiz(2)*a_vertical/trocha, trocha 2.5 m)
+            "rms_lateral_m_s2": 0.6,       # m/s^2, en x (rango 0.3 a 1.5)
+            "rms_vertical_m_s2": 1.0,      # m/s^2, en y (rango 0.3 a 2)
+            "rms_longitudinal_m_s2": 0.6,  # m/s^2, en z (rango 0.3 a 1.5)
+            "f1_hz": 2.8,                  # Hz, pico principal (mediciones en LHD: 1.6 a 3.4 Hz)
+            "zeta1": 0.3,                  # sin unidad, amortiguamiento del pico principal (ESTIMACION)
+            "f2_hz": 27.0,                 # Hz, segundo pico (vehiculos pesados de aceria; no hay dato en LHD)
+            "zeta2": 0.3,                  # sin unidad, amortiguamiento del segundo pico (ESTIMACION)
+            "fraccion_f2": 0.1,            # sin unidad, parte de la varianza de aceleracion en f2 (SIN FUENTE)
+            "f_caida_hz": 1.0,             # Hz, bajo esta frecuencia el espectro cae como f^4 (ESTIMACION)
+            "f_min_hz": 0.5,               # Hz, banda de ISO 2631-1
+            "f_max_hz": 80.0,              # Hz, banda de ISO 2631-1
+        },
+        "pared": {
+            # camara fija a la roca, sin soporte flexible: vibracion de fondo (cota alta)
+            "rms_velocidad_m_s": 0.001,    # m/s, velocidad RMS en cada eje (COTA ALTA, sin fuente directa)
+            "velocidad_onda_m_s": 4000.0,  # m/s, para el giro de la roca: omega = v / c (ESTIMACION)
+            "f_min_hz": 10.0,              # Hz, banda de la vibracion de fondo (ESTIMACION)
+            "f_max_hz": 100.0,             # Hz (ESTIMACION)
+        },
         "df_hz": 0.025,                # Hz, separacion entre frecuencias; 1/df_hz debe superar duracion_s
         "semilla": 2,                  # sin unidad; misma semilla = misma vibracion (distinta a la del sensor)
     },

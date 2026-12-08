@@ -9,6 +9,9 @@ figura_cuadro: como se genera cada cuadro del video.
 
 figura_movimiento: cuanto se mueve la luminaria en la imagen, cuadro a cuadro, y
   (con vibracion) un recorte ampliado de la luminaria sin y con desenfoque por movimiento.
+
+figura_espectro: espectro de la vibracion usada (aceleracion, velocidad y desplazamiento o
+  angulo), el pedido y el estimado con Welch sobre la serie simulada.
 """
 import numpy as np
 import matplotlib
@@ -16,7 +19,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm
 
-NAR, AZUL, GRIS = "#E55302", "#257de0", "#555555"
+NAR, AZUL, GRIS, VERDE = "#E55302", "#257de0", "#555555", "#00b894"
 
 
 def _impacto(o, d, tunel):
@@ -155,5 +158,55 @@ def figura_movimiento(t_cuadros, d_proy, d_med, ruta, recortes=None):
                  f"dentro de la exposición ({recortes['recorrido']:.1f} px); "
                  f"{recortes['sin'].shape[0]} × {recortes['sin'].shape[1]} px.", fontsize=10, color=GRIS)
     fig.tight_layout(rect=(0, 0 if recortes is None else 0.03, 1, 0.95))
+    fig.savefig(ruta, dpi=130)
+    plt.close(fig)
+
+
+def figura_espectro(vib, medido, ruta, f_corte=1.0):
+    """Densidad espectral de potencia de cada componente de la vibracion, en SI.
+
+    vib:     objeto Vibracion (frecuencias vib.f y espectros pedidos S_a, S_v, S_q).
+    medido:  {derivada: {componente: (f, P)}} estimado con Welch; derivada 2, 1, 0.
+    f_corte: frecuencia [Hz] bajo la cual se sombrea (movimiento lento).
+    """
+    from .vibracion import COMPONENTES
+    filas = ((2, vib.S_a, "aceleración", ("(m/s²)²/Hz", "(rad/s²)²/Hz")),
+             (1, vib.S_v, "velocidad", ("(m/s)²/Hz", "(rad/s)²/Hz")),
+             (0, vib.S_q, "desplazamiento o ángulo", ("m²/Hz", "rad²/Hz")))
+    columnas = (("lateral_m", "vertical_m", "longitudinal_m"), ("guinada_deg", "cabeceo_deg", "alabeo_deg"))
+    nombres = {"lateral_m": "lateral", "vertical_m": "vertical", "longitudinal_m": "longitudinal",
+               "guinada_deg": "guiñada", "cabeceo_deg": "cabeceo", "alabeo_deg": "alabeo"}
+    colores = (AZUL, NAR, VERDE)                  # guinada va con lateral y cabeceo con vertical
+    fig, ejes = plt.subplots(3, 2, figsize=(11, 10), sharex=True)
+    fig.suptitle(f'Espectro de la vibración usada (modo "{vib.modo}", banda {vib.f_min:g} a {vib.f_max:g} Hz)',
+                 fontsize=14, weight="bold", x=0.02, ha="left")
+    f_bajo = medido[2][COMPONENTES[0]][0][1]      # primera frecuencia de Welch distinta de 0
+    for r, (d, S, que, unidades) in enumerate(filas):
+        for col, claves in enumerate(columnas):
+            ax = ejes[r, col]
+            ax.axvspan(f_bajo / 2, f_corte, color=GRIS, alpha=0.08, lw=0)
+            for k, color in zip(claves, colores):
+                pedido = np.where(S[k] > 0, S[k], np.nan)
+                f_m, P_m = medido[d][k]
+                ax.loglog(vib.f, pedido, color=color, lw=2, label=nombres[k])
+                ax.loglog(f_m[1:], np.where(P_m[1:] > 0, P_m[1:], np.nan), ":", color=color, lw=1.4)
+            en_banda = np.concatenate([S[k][S[k] > 0] for k in claves])
+            if len(en_banda):                     # eje y segun el espectro pedido, no segun el estimado
+                ax.set_ylim(en_banda.min() / 30, en_banda.max() * 10)
+            ax.set_xlim(f_bajo / 2, vib.f_max * 1.3)
+            ax.set_title(f"{que}, {'traslaciones' if col == 0 else 'giros'} [{unidades[col]}]",
+                         fontsize=10, loc="left")
+            ax.grid(alpha=0.3, which="major")
+            ax.spines[["top", "right"]].set_visible(False)
+            if r == 0:
+                ax.legend(fontsize=9, frameon=False, loc="lower left")
+            if r == 2:
+                ax.set_xlabel("frecuencia [Hz]")
+    ejes[0, 0].text(f_corte * 0.93, 0.97, f"bajo {f_corte:g} Hz", transform=ejes[0, 0].get_xaxis_transform(),
+                    ha="right", va="top", fontsize=9, color=GRIS)
+    fig.text(0.02, 0.008, "Línea continua: espectro pedido (ejes con el mismo RMS pedido se superponen).\n"
+             f"Punteada: estimado con Welch sobre la serie simulada (resolución {f_bajo:.2f} Hz).",
+             fontsize=10, color=GRIS, va="bottom")
+    fig.tight_layout(rect=(0, 0.045, 1, 0.95))
     fig.savefig(ruta, dpi=130)
     plt.close(fig)

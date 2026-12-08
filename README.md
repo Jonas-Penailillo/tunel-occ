@@ -23,14 +23,14 @@ pip install -r requirements.txt
 
 Si la exposición es más larga que el intervalo entre cuadros, `simular.py` muestra un aviso.
 También avisa si la vibración se repite dentro del video (1/`df_hz` menor que la duración) o si
-`f_max_hz` es menor que 5 veces `f0_hz`.
+el segundo pico del modo vehículo (`f2_hz`) queda fuera de la banda.
 Para volver a los valores guardados en git: `git checkout -- configuracion.py`.
 
 Con vibración, la cámara también se mueve dentro de la exposición: cada cuadro se calcula en varios
 subinstantes (desenfoque por movimiento), la escena se recalcula completa en cada uno y los cuadros
 se reparten entre varios procesos. Con `"procesos": "auto"`, la cantidad se ajusta al PC: no más que los núcleos
-disponibles y no más de los que caben en `fraccion_ram` de la RAM disponible. Con todas las
-amplitudes en 0, la escena se calcula una sola vez y la corrida es más rápida.
+disponibles y no más de los que caben en `fraccion_ram` de la RAM disponible. Con `"modo": "ninguna"`
+(o todas las amplitudes en 0), la escena se calcula una sola vez y la corrida es más rápida.
 
 La escena se calcula de a `filas_por_bloque` filas. Cada píxel se calcula sin mirar a los demás,
 así que el resultado es idéntico al de calcular toda la imagen de una vez; lo que cambia es que
@@ -50,7 +50,7 @@ Todas las variables están en el diccionario `CONFIG`, cada una con su unidad en
 | `sensor` | tasas de cuadro posibles [cuadros/s], exposición [s], ganancia [DN/((cd/m²)·s)], gamma, semilla del sorteo de fps |
 | `senal` | forma de s(t): `constante`, `parpadeo` o `rizado`, y sus parámetros |
 | `simulacion` | duración del video [s] y luz ambiente [cd/m²] |
-| `vibracion` | amplitudes RMS de los tres giros [grados] y los tres desplazamientos [m], frecuencia dominante [Hz], amortiguamiento, frecuencias simuladas [Hz] y semilla |
+| `vibracion` | `modo`: `"vehiculo"` (LHD), `"pared"` (cámara fija a la roca) o `"ninguna"`. Vehículo: aceleración RMS de cada eje [rad/s² o m/s²], picos `f1_hz` y `f2_hz` [Hz] con su amortiguamiento, parte de la varianza en el segundo pico, caída bajo `f_caida_hz` [Hz] y banda [Hz]. Pared: velocidad RMS [m/s], velocidad de onda en la roca [m/s] y banda [Hz]. Comunes: separación entre frecuencias [Hz] y semilla |
 | `desenfoque` | subinstantes por cuadro (`"auto"` o un número fijo), paso máximo de la imagen entre subinstantes [px], máximo de subinstantes y subinstantes de la referencia en la prueba de convergencia |
 | `computo` | cantidad de procesos (`"auto"` o un número), parte de la RAM que se puede usar, RAM por píxel de cada proceso [B/px] y filas por bloque al calcular la escena |
 | `salidas` | carpeta de resultados y carpeta del Escritorio de Windows |
@@ -71,12 +71,17 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
   los puntos, el centro de los píxeles que ven la luminaria en ese cuadro (con desenfoque, ambos son el promedio
   de los subinstantes). Con vibración, abajo hay un recorte ampliado de la luminaria sin y con desenfoque, en el
   cuadro en que más se mueve dentro de la exposición.
+- `espectro_vibracion.png` (solo con vibración): densidad espectral de aceleración, velocidad y desplazamiento
+  o ángulo de cada eje, la pedida (línea continua) y la estimada con Welch sobre la serie simulada (punteada).
+  La zona bajo 1 Hz va sombreada.
 - `parametros_usados.json`: copia exacta de `configuracion.py` en esa corrida.
 - `informe.md`: fecha, commit de git, tiempo de cómputo, datos de la escena y de la cámara (fps real,
-  intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), vibración (amplitudes pedidas
-  y obtenidas, movimiento de la luminaria en px y la diferencia entre centro proyectado y medido),
+  intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), vibración (modo y, por eje, aceleración,
+  velocidad y desplazamiento o ángulo RMS, porcentaje de la varianza bajo 1 Hz, movimiento y estela esperados
+  en la imagen, comparados con lo simulado; el espectro; y la diferencia entre centro proyectado y medido),
   desenfoque (subinstantes por cuadro, puntos de control, estela y prueba de convergencia),
-  núcleos, RAM y procesos usados, modelos y limitaciones.
+  núcleos, RAM y procesos usados, modelos (con referencias y las estimaciones marcadas), limitaciones
+  y los datos que habría que pedir a Codelco para reemplazar el modelo de vibración por mediciones.
 
 Al final copia la carpeta a `carpeta_windows`. Si no puede, avisa y los resultados quedan igual en `salidas/`.
 Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
@@ -97,10 +102,16 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
 6. **Tasa de cuadros inestable** (`sensor.py`). Cada intervalo entre cuadros es 1/fps, con fps elegido al azar
    de `fps_posibles` (igual probabilidad, independiente del intervalo anterior).
 7. **Sensor** (`sensor.py`). DN = 255 · min(1, ganancia · L · factor · t_exp / 255)^(1/γ), redondeado a 8 bits.
-8. **Vibración del vehículo** (`vibracion.py`, `camara.py`). Tres giros del vehículo (cabeceo, guiñada, alabeo)
-   y tres desplazamientos, en ejes del túnel. Cada uno es un proceso gaussiano independiente, con el RMS pedido
-   y el espectro de un sistema masa-resorte-amortiguador, S(f) ∝ 1/((f0² − f²)² + (2ζ·f0·f)²). Se genera por
-   representación espectral, q(t) = Σ A_n cos(2π f_n t + fase_n), con fases al azar (Shinozuka y Deodatis, 1991).
+8. **Vibración de la cámara** (`vibracion.py`, `camara.py`). Tres giros (cabeceo, guiñada, alabeo) y tres
+   desplazamientos, en ejes del túnel; cada uno es un proceso gaussiano independiente.
+   - Modo `"vehiculo"` (LHD, cámara rígida en el techo de la cabina o del canopy): espectro de aceleración
+     S_a(f) = a_RMS² · F(f), con dos picos masa-resorte-amortiguador, H(f) = 1/((f_i² − f²)² + (2ζ_i·f_i·f)²),
+     en f1 (2,8 Hz) y f2 (27 Hz), una caída de 4º orden bajo `f_caida_hz` y la banda 0,5 a 80 Hz de ISO 2631-1.
+   - Modo `"pared"` (cámara fija a la roca): velocidad con espectro plano en la banda; giros ω = v/c.
+   Velocidad y desplazamiento: S_v = S_a/(2πf)², S_q = S_a/(2πf)⁴ (Newland, 1993). Se genera por representación
+   espectral, q(t) = Σ A_n cos(2π f_n t + fase_n) con A_n = √(2·S_q(f_n)·Δf) y fases al azar (Shinozuka y Deodatis,
+   1991); el espectro de la serie simulada se comprueba con el método de Welch (1967). Las fuentes de cada valor,
+   con DOI o enlace, y cuáles son estimaciones, quedan en el `informe.md` de cada corrida.
    La pose de la cámara es R = R_vehículo · R_inclinación, con R_vehículo = R_y(guiñada) · R_x(cabeceo) · R_z(alabeo).
 9. **Desenfoque por movimiento** (`desenfoque.py`, `paralelo.py`). El sensor acumula ∫ s(t)·L0(x, y; pose(t)) dt.
    La exposición se divide en N subintervalos: ∫ ≈ (t_exp/N)·Σ_j s̄_j·L0(x, y; pose(τ_j)), con τ_j el punto medio
@@ -127,7 +138,7 @@ tunelocc/
   vibracion.py     vibración de la cámara (representación espectral)
   desenfoque.py    subinstantes de cada cuadro y movimiento dentro de la exposición
   paralelo.py      cálculo de los cuadros en varios procesos, según núcleos y RAM
-  figuras.py       figura explicativa de 4 paneles y figura del movimiento de la luminaria
+  figuras.py       figura explicativa de 4 paneles, movimiento de la luminaria y espectro de la vibración
 ```
 
 ## Ejercicios para entenderlo

@@ -6,6 +6,7 @@ En una carpeta nueva (salidas/AAAA-MM-DD_HHMMSS) guarda:
     tiempos_cuadros.csv             instante, intervalo y factor de cada cuadro
     como_se_genera_un_cuadro.png    figura explicativa
     movimiento_luminaria.png        cuanto se mueve la luminaria en la imagen y su estela
+    espectro_vibracion.png          espectro de la vibracion usada (solo si hay vibracion)
     parametros_usados.json          copia exacta de la configuracion
     informe.md                      resumen de la corrida
 y copia esa carpeta a Windows (carpeta_windows en configuracion.py).
@@ -17,6 +18,7 @@ import json
 import shutil
 import subprocess
 import time
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -28,8 +30,8 @@ from configuracion import CONFIG
 from tunelocc import (Tunel, Luminaria, Camara, Vibracion, imagen_luminancia, centro_en_imagen,
                       senal, sensor, paralelo, desenfoque)
 from tunelocc.camara import punto_visible_mas_cercano, puntos_vistos
-from tunelocc.vibracion import COMPONENTES
-from tunelocc.figuras import figura_cuadro, figura_movimiento
+from tunelocc.vibracion import COMPONENTES, GIROS, welch
+from tunelocc.figuras import figura_cuadro, figura_movimiento, figura_espectro
 
 inicio = time.time()
 c = CONFIG
@@ -63,13 +65,17 @@ np.savetxt(carpeta / "tiempos_cuadros.csv",
            delimiter=",", fmt=["%d", "%.6f", "%.3f", "%.5f"],
            header="cuadro,t_s,intervalo_ms,factor", comments="")
 
-# 4. vibracion; para la tabla del informe se usa la pose en la mitad de cada exposicion
+# 4. vibracion: espectro pedido y una muestra fina para comprobarlo (Welch)
 vib = Vibracion(vcfg)
 if 1 / vcfg["df_hz"] < c["simulacion"]["duracion_s"]:
     print("Aviso: 1/df_hz es menor que la duracion; la vibracion se repite dentro del video")
-if vcfg["f_max_hz"] < 5 * vcfg["f0_hz"]:
-    print("Aviso: f_max_hz es menor que 5 veces f0_hz; queda fuera parte del espectro")
-pose = vib.en(t_cuadros + sen["t_exp"] / 2)
+if vib.modo == "vehiculo" and vcfg["vehiculo"]["f2_hz"] > vib.f_max:
+    print("Aviso: f2_hz esta fuera de la banda; el segundo pico no se simula")
+fs_fino = 2.5 * vib.f_max                                  # Hz, sobre el doble de la frecuencia mas alta
+t_fino = np.arange(0, c["simulacion"]["duracion_s"], 1 / fs_fino)
+fino = {d: vib.en(t_fino, d, si=True) for d in (0, 1, 2)}  # posicion, velocidad y aceleracion, en SI
+n_seg = 2 ** int(np.log2(max(len(t_fino) // 2, 16)))      # largo de cada trozo de Welch
+espectro_medido = {d: {k: welch(fino[d][k], fs_fino, n_seg) for k in COMPONENTES} for d in (0, 1, 2)}
 
 # 5. desenfoque: subinstantes de cada cuadro (camara y promedio de s(t) en cada subintervalo)
 n = len(t_cuadros)
@@ -161,6 +167,8 @@ if vib.activa:
 figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen,
               carpeta / "como_se_genera_un_cuadro.png", fotos, vib.activa)
 figura_movimiento(t_cuadros, d_proy, d_med, carpeta / "movimiento_luminaria.png", recortes)
+if vib.activa:
+    figura_espectro(vib, espectro_medido, carpeta / "espectro_vibracion.png")
 with open(carpeta / "parametros_usados.json", "w", encoding="utf-8") as fh:
     json.dump(c, fh, indent=2, ensure_ascii=False)
 
@@ -172,16 +180,78 @@ saturados = (fotos[k_max] == 255).mean() * 100
 commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "sin git"
 duracion_calc = time.time() - inicio
 rms = lambda x: float(np.sqrt(np.mean(x ** 2)))
-tabla = "\n".join(f"| {k} | {vib.rms[k]:.4g} | {rms(pose[k]):.4g} | {np.abs(pose[k]).max():.4g} |"
-                  for k in COMPONENTES)
+NOMBRES = {"cabeceo_deg": "cabeceo", "guinada_deg": "guiñada", "alabeo_deg": "alabeo",
+           "lateral_m": "lateral (x)", "vertical_m": "vertical (y)", "longitudinal_m": "longitudinal (z)"}
 if vib.activa:
-    texto_vibracion = f"""- Frecuencia dominante f0 = {vcfg['f0_hz']} Hz, amortiguamiento ζ = {vcfg['amortiguamiento']}, semilla {vcfg['semilla']}.
-- {len(vib.f)} frecuencias simuladas, cada {vcfg['df_hz']} Hz hasta {vcfg['f_max_hz']} Hz.
-- La tabla usa la pose en la mitad de la exposición de cada cuadro.
+    def px_por_unidad(k, punto, h=1e-6):
+        """Cuanto se mueve un punto en la imagen [px] por cada rad (giros) o m (desplazamientos) de k."""
+        if k in GIROS:
+            otra = replace(cam, **{k: np.degrees(h)})
+        else:
+            pos = np.array(cam.posicion, dtype=float)
+            pos[COMPONENTES.index(k) - 3] += h               # lateral x, vertical y, longitudinal z
+            otra = replace(cam, posicion=tuple(pos))
+        return float(np.hypot(*np.subtract(otra.proyectar(punto), cam.proyectar(punto)))) / h
 
-| Componente | RMS pedido | RMS obtenido en los {n} cuadros | Máximo absoluto |
-|---|---|---|---|
-{tabla}
+    t_exp = sen["t_exp"]
+    filas_dinamica, filas_imagen, mov_lum, estela_lum = [], [], [], []
+    for k in COMPONENTES:
+        giro = k in GIROS
+        a, v, q = vib.rms(vib.S_a, k), vib.rms(vib.S_v, k), vib.rms(vib.S_q, k)
+        bajo_q = 100 * (vib.rms(vib.S_q, k, 1.0) / q) ** 2 if q > 0 else 0.0   # % de la varianza bajo 1 Hz
+        bajo_v = 100 * (vib.rms(vib.S_v, k, 1.0) / v) ** 2 if v > 0 else 0.0
+        s_lum, s_cerca = px_por_unidad(k, centro_lum), px_por_unidad(k, p_cerca)
+        mov_lum.append(s_lum * q)
+        estela_lum.append(s_lum * v * t_exp)
+        if giro:      # angulo en grados; velocidad en rad/s (para usarla en f_px * omega * t_exp)
+            celdas = (f"{a:.3g} rad/s²", f"{rms(fino[2][k]):.3g} rad/s²", f"{v:.3g} rad/s", f"{np.degrees(q):.3g}°")
+            sens = (f"{np.radians(s_lum):.3g} px/°", f"{np.radians(s_cerca):.3g} px/°")
+        else:         # desplazamiento en mm y velocidad en mm/s
+            celdas = (f"{a:.3g} m/s²", f"{rms(fino[2][k]):.3g} m/s²", f"{v * 1e3:.3g} mm/s", f"{q * 1e3:.3g} mm")
+            sens = (f"{s_lum / 1e3:.3g} px/mm", f"{s_cerca / 1e3:.3g} px/mm")
+        filas_dinamica.append(f"| {NOMBRES[k]} | " + " | ".join(celdas) + f" | {bajo_q:.1f} % | {bajo_v:.1f} % |")
+        filas_imagen.append(f"| {NOMBRES[k]} | {sens[0]} | {s_lum * q:.3g} px | {s_lum * v * t_exp:.3g} px | "
+                            f"{sens[1]} | {s_cerca * v * t_exp:.3g} px |")
+    mov_esperado, estela_esperada = np.hypot.reduce(mov_lum), np.hypot.reduce(estela_lum)
+    mov_medido = float(np.hypot(rms(d_proy[:, 0]), rms(d_proy[:, 1])))
+    nota_mov = nota_estela = ""
+    if vib.modo == "vehiculo":
+        nota_mov = (f"\n  Depende de la caída bajo 1 Hz; en {c['simulacion']['duracion_s']:g} s caben pocas oscilaciones lentas, "
+                    "así que la muestra puede alejarse bastante del valor esperado.")
+        nota_estela = " Depende poco de la caída bajo 1 Hz."
+        m = vcfg["vehiculo"]
+        texto_modo = f"""- Modo "vehiculo": LHD con la cámara rígida en el techo de la cabina o del canopy.
+- Picos en f1 = {m['f1_hz']} Hz (ζ = {m['zeta1']}) y f2 = {m['f2_hz']} Hz (ζ = {m['zeta2']}), con {100 * m['fraccion_f2']:.0f} % de la
+  varianza de aceleración en el segundo; caída de 4º orden bajo f_c = {m['f_caida_hz']} Hz."""
+    else:
+        m = vcfg["pared"]
+        texto_modo = f"""- Modo "pared": cámara fija a la roca con un soporte rígido.
+- Velocidad RMS {m['rms_velocidad_m_s'] * 1e3:g} mm/s en cada eje, con espectro de velocidad plano; giros = velocidad / {m['velocidad_onda_m_s']:g} m/s."""
+    texto_vibracion = f"""{texto_modo}
+- Banda {vib.f_min:g} a {vib.f_max:g} Hz; {len(vib.f)} frecuencias cada {vcfg['df_hz']} Hz; semilla {vcfg['semilla']}.
+
+![Espectro de la vibración usada](espectro_vibracion.png)
+
+Valores RMS de cada eje según el espectro (en la serie simulada, la aceleración se recalcula como comprobación):
+
+| Eje | a RMS (espectro) | a RMS (serie simulada, {c['simulacion']['duracion_s']:g} s) | v RMS | q RMS (desplazamiento o ángulo) | varianza de q bajo 1 Hz | varianza de v bajo 1 Hz |
+|---|---|---|---|---|---|---|
+{chr(10).join(filas_dinamica)}
+
+Efecto en la imagen de cada eje por separado. Sensibilidad: cuánto se mueve el punto en la imagen por cada grado o
+milímetro de ese eje (calculada proyectando el punto con la cámara desplazada). Movimiento RMS = sensibilidad · q_RMS;
+estela esperada dentro de una exposición = sensibilidad · v_RMS · t_exp, con t_exp = {t_exp * 1e3:.2f} ms. Para cabeceo y
+guiñada cerca del centro de la imagen, la sensibilidad es f_px = {cam.focal_px:.0f} px/rad = {np.radians(cam.focal_px):.1f} px/°,
+y la estela queda f_px · ω_RMS · t_exp. Punto más cercano: el píxel (fila {px_cerca[0]}, col {px_cerca[1]}), a Z = {z_cerca:.2f} m.
+
+| Eje | sensibilidad en la luminaria | movimiento RMS de la luminaria | estela esperada en la luminaria | sensibilidad en el punto más cercano | estela esperada en el punto más cercano |
+|---|---|---|---|---|---|
+{chr(10).join(filas_imagen)}
+
+Con los seis ejes juntos (independientes, se suman en cuadratura):
+- Movimiento RMS de la luminaria: esperado {mov_esperado:.3g} px; en los {n} cuadros simulados {mov_medido:.3g} px.{nota_mov}
+- Estela de la luminaria dentro de la exposición: esperada {estela_esperada:.3g} px; medida (recorrido en la imagen, RMS de los
+  {n} cuadros) {rms(recorrido[:, 0]):.3g} px.{nota_estela}
 
 Movimiento del centro de la luminaria en la imagen (respecto de la cámara en reposo; en cada cuadro,
 promedio de sus subinstantes):
@@ -209,8 +279,74 @@ promedio de sus subinstantes):
   (En los extremos de la estela el resultado es todo o nada: la luminaria está muy por sobre la saturación y
   un píxel que toca un instante satura. Al subir N baja la cantidad de esos píxeles, no el tamaño del error.){aviso_ref}"""
 else:
-    texto_vibracion = "Apagada: todas las amplitudes están en 0 y la escena se calcula una sola vez."
+    texto_vibracion = 'Apagada (modo "ninguna" o todas las amplitudes en 0): la escena se calcula una sola vez.'
     texto_desenfoque = "Sin vibración no hay movimiento dentro de la exposición."
+
+GENERACION = """Cada componente es un proceso gaussiano estacionario, independiente de los demás.
+   Desplazamiento o ángulo q, velocidad v y aceleración a: S_v = S_a/(2πf)², S_q = S_a/(2πf)⁴ (Newland 1993).
+   Se genera q(t) = Σ_n A_n·cos(2πf_n·t + φ_n), con A_n = √(2·S_q(f_n)·Δf) y fases φ_n al azar uniformes en [0, 2π)
+   (Shinozuka y Deodatis 1991); la velocidad y la aceleración son las derivadas exactas de esa suma.
+   El espectro de la serie simulada se comprueba con el método de Welch (Welch 1967)."""
+if vib.modo == "vehiculo":
+    m = vcfg["vehiculo"]
+    modelo_vibracion = f"""8. Vibración de la cámara, modo "vehiculo": LHD con la cámara rígida en el techo de la cabina o del canopy.
+   Seis componentes en ejes del túnel: tres giros (cabeceo, guiñada, alabeo; R = R_vehículo·R_inclinación) y tres
+   desplazamientos. {GENERACION}
+   Espectro de aceleración de cada eje: S_a(f) = a_RMS²·F(f), con ∫F df = 1 en la banda y
+   F(f) ∝ [(1 − p)·H1(f)/∫H1 + p·H2(f)/∫H2]·(f/f_c)⁴/(1 + (f/f_c)⁴),
+   H_i(f) = 1/((f_i² − f²)² + (2ζ_i·f_i·f)²) (respuesta de un sistema masa-resorte-amortiguador).
+   Valores y su origen:
+   - Banda {m['f_min_hz']} a {m['f_max_hz']} Hz: la de ISO 2631-1 para vibración de cuerpo completo.
+   - f1 = {m['f1_hz']} Hz: primera resonancia vertical del LHD, medida entre 1.6 y 3.15 Hz (Village et al. 1989),
+     entre 2.6 y 3.4 Hz en 16 LHD, en el anclaje del asiento (Boileau et al. 2006), y cerca de 2.5 Hz (Ji et al. 2016).
+   - f2 = {m['f2_hz']} Hz: segundo pico medido en vehículos pesados de una acería (Conrad et al. 2012); no hay dato en LHD.
+   - Aceleraciones de traslación (sin ponderar), ESTIMACIÓN: valores medidos en el asiento de LHD (Ji et al. 2016:
+     A(8) ponderada entre 0.39 y 1.89 m/s²; Village et al. 1989: 2.0 a 2.8 m/s²) divididos por 1.3, la amplificación
+     típica de un asiento (SEAT de 1.25 a 1.35).
+   - Giros, ESTIMACIÓN (sin fuente): cabeceo ≈ √2·a_vertical/L con L = 3.5 m (distancia entre ejes); alabeo ≈
+     √2·a_vertical/b con b = 2.5 m (trocha); guiñada = la mitad del cabeceo. Suponen que dos puntos de apoyo vibran
+     en vertical con a_vertical cada uno, sin correlación entre ellos.
+   - Caída bajo f_c = {m['f_caida_hz']} Hz, fracción p = {m['fraccion_f2']} en el segundo pico y amortiguamientos
+     ζ1 = {m['zeta1']}, ζ2 = {m['zeta2']}: ESTIMACIÓN (sin fuente).
+   Por qué la caída bajo 1 Hz pesa poco: el movimiento bajo 1 Hz es lento comparado con el período de cuadro
+   ({1e3 / max(sen['fps_posibles']):.1f} ms), así que desplaza la luminaria en la imagen pero casi no la desenfoca, y el seguimiento
+   de la ROI del paso 8 debería compensarlo. Para la comunicación pesa más la banda de 1 a 30 Hz. Por eso el
+   informe separa lo que depende de la caída (desplazamiento o ángulo, S_q ∝ S_a/f⁴) de lo que casi no depende
+   de ella (velocidad y estela, S_v ∝ S_a/f²)."""
+elif vib.modo == "pared":
+    m = vcfg["pared"]
+    modelo_vibracion = f"""8. Vibración de la cámara, modo "pared": cámara fija a la roca con un soporte rígido.
+   Seis componentes en ejes del túnel, como en el modo "vehiculo". {GENERACION}
+   Espectro de velocidad plano en la banda: S_v = v_RMS²/(f_max − f_min) entre f_min y f_max; S_a = S_v·(2πf)².
+   - v_RMS = {m['rms_velocidad_m_s'] * 1e3:g} mm/s en cada eje de traslación: ESTIMACIÓN (cota alta, sin fuente directa).
+   - Giros de la roca: ω = v/c con c = {m['velocidad_onda_m_s']:g} m/s (onda plana en roca dura): ESTIMACIÓN.
+   - Banda {m['f_min_hz']} a {m['f_max_hz']} Hz: ESTIMACIÓN."""
+else:
+    modelo_vibracion = '8. Vibración de la cámara: apagada (modo "ninguna").'
+if vib.activa:
+    modelo_vibracion += """
+   Referencias de la vibración:
+   - Boileau, P.-É., Boutin, J., Eger, T. y Smets, M. (2006). Vibration spectral class characterization of long haul
+     dump mining vehicles and seat performance evaluation. First American Conference on Human Vibration, NIOSH.
+     https://stacks.cdc.gov/view/cdc/8391
+   - Village, J., Morrison, J. B. y Leong, D. K. N. (1989). Whole-body vibration in underground load-haul-dump vehicles.
+     Ergonomics 32(10):1167-1183. https://doi.org/10.1080/00140138908966888
+   - Ji, X., Eger, T. R. y Dickey, J. P. (2016). Optimizing seat selection for LHDs in the underground mining environment.
+     Journal of the Southern African Institute of Mining and Metallurgy 116(8):785-792.
+     https://doi.org/10.17159/2411-9717/2016/v116n8a11
+   - Conrad, L. F. et al. (2012). Journal of Low Frequency Noise, Vibration and Active Control 31(2):85.
+     https://doi.org/10.1260/0263-0923.31.2.85
+   - ISO 2631-1:1997. Mechanical vibration and shock - Evaluation of human exposure to whole-body vibration -
+     Part 1: General requirements. https://webstore.ansi.org/Standards/ISO/ISO26311997
+   - Newland, D. E. (1993). An introduction to random vibrations, spectral and wavelet analysis, 3.ª ed. Longman
+     (libro, sin DOI).
+   - Shinozuka, M. y Deodatis, G. (1991). Simulation of stochastic processes by spectral representation.
+     Applied Mechanics Reviews 44(4):191-204. https://doi.org/10.1115/1.3119501
+   - Welch, P. D. (1967). The use of fast Fourier transform for the estimation of power spectra: a method based on
+     time averaging over short, modified periodograms. IEEE Transactions on Audio and Electroacoustics 15(2):70-73.
+     https://doi.org/10.1109/TAU.1967.1161901"""
+archivos = ("video.mp4, tiempos_cuadros.csv, como_se_genera_un_cuadro.png, movimiento_luminaria.png, "
+            + ("espectro_vibracion.png, " if vib.activa else "") + "parametros_usados.json, informe.md")
 
 informe = f"""# Informe de simulación tunel-occ
 
@@ -254,9 +390,7 @@ cuadro están en `tiempos_cuadros.csv`, como en un video de celular con tasa var
 6. Tasa de cuadros inestable: cada intervalo entre cuadros es 1/fps, con fps elegido al azar de {sen['fps_posibles']}
    (igual probabilidad, independiente del intervalo anterior; semilla {sen['semilla']}).
 7. Sensor: respuesta lineal, saturación en 255, gamma y cuantización a 8 bits.
-8. Vibración del vehículo: tres giros (cabeceo, guiñada, alabeo; R = R_vehículo·R_inclinación) y tres desplazamientos,
-   procesos gaussianos independientes con espectro de un sistema masa-resorte-amortiguador,
-   S(f) ∝ 1/((f0² − f²)² + (2ζ·f0·f)²), generados por representación espectral (Shinozuka y Deodatis, 1991).
+{modelo_vibracion}
 9. Desenfoque por movimiento: el sensor acumula ∫ s(t)·L0(x, y; pose(t)) dt sobre la exposición. Se divide en N
    subintervalos iguales: ∫ ≈ (t_exp/N)·Σ_j s̄_j·L0(x, y; pose(τ_j)), con τ_j el punto medio del subintervalo j y
    s̄_j el promedio de s(t) en él; la saturación se aplica a la luz acumulada. Muestrear el tiempo dentro del
@@ -283,13 +417,36 @@ Sin ruido del sensor, sin obturador rodante, sin desenfoque óptico (todo está 
 reales (solo una luz ambiente uniforme, que también cambia con s(t)), luminaria tratada como punto al iluminar, sin polvo.
 Un solo rayo por píxel, sin promediar sobre su área: los bordes de la luminaria quedan en escalones
 y su tamaño en píxeles se redondea.
-Vibración: dentro de cada subintervalo la pose es constante (el error queda acotado por paso_px), los seis
-componentes son independientes, el vehículo no avanza, y el espectro y las amplitudes son valores de prueba,
-no medidos en la mina. En los extremos de la estela de una luminaria saturada, el valor de un píxel depende de
-si algún subinstante lo alcanza; ahí el error es de hasta 255 DN en unos pocos píxeles (ver convergencia).
+Vibración: dentro de cada subintervalo la pose es constante (el error queda acotado por paso_px); los seis
+componentes son independientes (en un vehículo real, por ejemplo, cabeceo y vertical están correlacionados); el
+vehículo no avanza, y la cámara sigue a {cam.posicion[1]} m de altura con {cam.inclinacion_deg}° de inclinación, no en la posición de una
+cámara en el techo de un LHD. El modelo es gaussiano y estacionario: no tiene golpes (Village et al. 1989
+reportaron factores de cresta sobre 6 y picos de hasta 20 m/s²) ni cambios de condición (cargado o vacío,
+velocidad, estado del piso). Las fuentes (referencias completas en Modelos usados, 8) son mediciones en Canadá,
+hechas en el asiento o en su anclaje y pensadas para la exposición humana; en el techo de la cabina o del canopy
+la vibración puede ser distinta, ESTIMACIÓN: del orden de 2 a 3 veces más o menos, sobre todo en los giros.
+Son estimaciones mías, no mediciones: los giros, la caída bajo 1 Hz, la fracción en el segundo pico, los
+amortiguamientos y el paso del asiento al chasis; el segundo pico viene de otra industria (acería).
+Modo pared: el soporte es rígido; un soporte flexible tendría su propia resonancia, que no está modelada; no
+incluye tronaduras ni eventos sísmicos (transitorios), y la velocidad y la banda son cotas, no mediciones.
+Nada de esto se midió en El Teniente.
+En los extremos de la estela de una luminaria saturada, el valor de un píxel depende de si algún subinstante lo
+alcanza; ahí el error es de hasta 255 DN en unos pocos píxeles (ver convergencia).
+
+## Datos para pedir a Codelco
+Para reemplazar este modelo por espectros medidos (paso futuro):
+1. Modo vehículo: una medición con IMU (acelerómetro y giroscopio de 3 ejes) montada rígidamente en un LHD, en el
+   lugar donde iría la cámara (techo de la cabina o del canopy).
+   - Muestreo de al menos 200 Hz (para cubrir hasta 80 Hz con margen) y series crudas, sin ponderar ni filtrar.
+   - Al menos 10 a 20 min por condición: cargado y vacío, distintas velocidades y tramos de camino, avance y retroceso.
+   - Modelo y capacidad del LHD, estado del piso y orientación de los ejes de la IMU respecto del vehículo.
+2. Modo pared: registros de la red de sensores sísmicos de la mina en un punto cercano a donde iría una cámara fija
+   (unidad sísmica de El Teniente: https://www.codelco.com/en/unidad-sismica-de-el-teniente-mejora-sistemas-y-optimiza-tiempos-de).
+   - Velocidades en 3 ejes, con la frecuencia de muestreo y la respuesta del sensor.
+   - Periodos sin tronadura y periodos con tronaduras o eventos sísmicos.
 
 ## Archivos
-video.mp4, tiempos_cuadros.csv, como_se_genera_un_cuadro.png, movimiento_luminaria.png, parametros_usados.json, informe.md
+{archivos}
 """
 (carpeta / "informe.md").write_text(informe, encoding="utf-8")
 print(informe)
