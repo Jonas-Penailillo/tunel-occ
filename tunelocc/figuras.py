@@ -1,17 +1,19 @@
 """
-figuras.py - Figura que explica como se genera cada cuadro del video.
+figuras.py - Figuras de cada corrida.
 
+figura_cuadro: como se genera cada cuadro del video.
   1. Escena 3D: tunel, luminaria en el techo, camara y algunos rayos.
-  2. Imagen de luminancia (se calcula una sola vez).
+  2. Imagen de luminancia con la camara en reposo.
   3. Senal de la luminaria y la exposicion de cada cuadro (con fps real).
-  4. Dos cuadros resultantes: luminaria alta y luminaria baja.
+  4. Dos cuadros del video: luminaria alta y luminaria baja.
+
+figura_movimiento: cuanto se mueve la luminaria en la imagen, cuadro a cuadro.
 """
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm
-from . import sensor
 
 NAR, AZUL, GRIS = "#E55302", "#257de0", "#555555"
 
@@ -24,7 +26,8 @@ def _impacto(o, d, tunel):
     return o + d * min(T)
 
 
-def figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen, ruta):
+def figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen, ruta, extremos, vibrando):
+    """extremos: {numero de cuadro: foto} del cuadro mas brillante y del mas oscuro."""
     fig = plt.figure(figsize=(13, 8.6))
     fig.suptitle("Cómo se genera cada cuadro del video", fontsize=15, weight="bold", x=0.02, ha="left")
 
@@ -73,7 +76,8 @@ def figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen, ruta)
                     arrowprops=dict(arrowstyle="->", color="white"))
     ax.text(0.52 * b, 0.94 * a, "piso y paredes: L = ρ·E/π\nE = I0·cosθe·cosθi / r²", color="white", fontsize=9)
     ax.set_xticks([]); ax.set_yticks([])
-    ax.set_title(f"2. Imagen de luminancia, {b}×{a} px (se calcula una sola vez)", fontsize=10, loc="left")
+    nota = "cámara en reposo; con vibración se recalcula en cada cuadro" if vibrando else "se calcula una sola vez"
+    ax.set_title(f"2. Imagen de luminancia, {b}×{a} px\n({nota})", fontsize=10, loc="left")
 
     # 3. senal y exposicion de cada cuadro
     ax = fig.add_subplot(2, 2, 3)
@@ -97,12 +101,37 @@ def figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen, ruta)
     ax.set_title("4. Cuadro = imagen de luminancia × promedio de s(t), por el sensor", fontsize=10, loc="left")
     for n, k in enumerate((int(np.argmax(factores)), int(np.argmin(factores)))):
         sub = ax.inset_axes([0.0 + 0.51 * n, 0.12, 0.48, 0.78])
-        sub.imshow(sensor.foto(L, factores[k], sen["t_exp"], sen["ganancia"], sen["gamma"]), cmap="gray", vmin=0, vmax=255)
+        sub.imshow(extremos[k], cmap="gray", vmin=0, vmax=255)
         sub.set_xticks([]); sub.set_yticks([])
         sub.set_title(f"cuadro {k} (t = {t_cuadros[k]:.3f} s): factor {factores[k]:.2f}", fontsize=9)
     ax.text(0, 0.0, "DN = 255 · min(1, ganancia·L·factor·t_exp / 255)^(1/γ)     (saturación y gamma de la cámara)",
             fontsize=9, color=GRIS, transform=ax.transAxes)
 
     fig.tight_layout(rect=(0, 0, 1, 0.96))
+    fig.savefig(ruta, dpi=130)
+    plt.close(fig)
+
+
+def figura_movimiento(t_cuadros, d_proy, d_med, ruta):
+    """Desplazamiento de la luminaria en la imagen [px] respecto de la camara en reposo.
+
+    d_proy: (n, 2) con (du, dv) del centro de la luminaria proyectado con la pose de cada cuadro.
+    d_med:  (n, 2) con (du, dv) del centro de los pixeles que ven la luminaria en cada cuadro.
+    """
+    fig, ejes = plt.subplots(2, 1, figsize=(11, 6), sharex=True)
+    fig.suptitle("Movimiento de la luminaria en la imagen por la vibración", fontsize=14,
+                 weight="bold", x=0.02, ha="left")
+    nombres = ("horizontal Δu [px]  (positivo: a la derecha)", "vertical Δv [px]  (positivo: hacia abajo)")
+    for n, ax in enumerate(ejes):
+        ax.plot(t_cuadros, d_proy[:, n], color=AZUL, lw=1.2, label="centro proyectado con la pose de cada cuadro")
+        ax.plot(t_cuadros, d_med[:, n], "o", color=NAR, ms=2.2, label="centro de los píxeles de la luminaria")
+        rms = np.sqrt(np.nanmean(d_proy[:, n] ** 2))
+        ax.set_title(f"{nombres[n]}: RMS {rms:.2f} px, máximo {np.nanmax(np.abs(d_proy[:, n])):.2f} px",
+                     fontsize=10, loc="left")
+        ax.set_ylabel("px"); ax.grid(alpha=0.3)
+        ax.spines[["top", "right"]].set_visible(False)
+    ejes[0].legend(fontsize=8, frameon=False, loc="upper right")
+    ejes[1].set_xlabel("tiempo [s]")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(ruta, dpi=130)
     plt.close(fig)

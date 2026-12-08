@@ -44,6 +44,26 @@ CONFIG = {
         "duracion_s": 10.0,            # s, duracion del video
         "l_ambiente": 0.05,            # cd/m^2, luz de rebotes (aproximada, uniforme, cambia con s(t))
     },
+    "vibracion": {
+        # camara montada en un vehiculo minero; giros y desplazamientos en ejes del tunel
+        # amplitudes RMS (desviacion estandar); todas en 0 = camara fija
+        "rms_cabeceo_deg": 0.3,        # grados, giro en torno a x (positivo: mira mas arriba)
+        "rms_guinada_deg": 0.2,        # grados, giro en torno a y (positivo: mira mas a la derecha)
+        "rms_alabeo_deg": 0.2,         # grados, giro en torno a z (positivo: sube el lado derecho)
+        "rms_lateral_m": 0.005,        # m, desplazamiento en x
+        "rms_vertical_m": 0.010,       # m, desplazamiento en y
+        "rms_longitudinal_m": 0.005,   # m, desplazamiento en z
+        "f0_hz": 2.5,                  # Hz, frecuencia dominante (LHD: 1.6 a 3.15 Hz medido en el asiento)
+        "amortiguamiento": 0.3,        # sin unidad (zeta); mas alto = pico del espectro mas ancho
+        "f_max_hz": 25.0,              # Hz, frecuencia mas alta simulada; debe ser varias veces f0_hz
+        "df_hz": 0.025,                # Hz, separacion entre frecuencias; 1/df_hz debe superar duracion_s
+        "semilla": 2,                  # sin unidad; misma semilla = misma vibracion (distinta a la del sensor)
+    },
+    "computo": {
+        "procesos": "auto",            # "auto" = segun nucleos y RAM del PC; o un numero entero
+        "fraccion_ram": 0.7,           # sin unidad (0 a 1), parte de la RAM disponible que se puede ocupar
+        "ram_por_pixel_B": 300,        # B/px, RAM de un proceso por pixel (medida: 233 B/px en 1080p; 300 deja margen)
+    },
     "salidas": {
         "carpeta_local": "salidas",    # carpeta de resultados dentro del repositorio
         "carpeta_windows": "/mnt/c/Users/Usuario/Desktop/tunel-occ-resultados",  # Escritorio de Windows visto desde WSL

@@ -2,7 +2,7 @@
 
 Simulador simple de comunicación óptica por cámara (OCC) en un túnel minero.
 Simula una luminaria en el techo de un túnel que cambia su intensidad en el tiempo
-y el video que graba una cámara dentro del túnel.
+y el video que graba una cámara montada en un vehículo que vibra.
 Se construye por pasos: cada paso agrega un solo efecto y se guarda en git.
 
 ## Instalación (una sola vez)
@@ -22,7 +22,14 @@ pip install -r requirements.txt
 4. Revisa los resultados en la carpeta nueva de `salidas/` o en tu Escritorio de Windows.
 
 Si la exposición es más larga que el intervalo entre cuadros, `simular.py` muestra un aviso.
+También avisa si la vibración se repite dentro del video (1/`df_hz` menor que la duración) o si
+`f_max_hz` es menor que 5 veces `f0_hz`.
 Para volver a los valores guardados en git: `git checkout -- configuracion.py`.
+
+Con vibración, la escena se recalcula completa en cada cuadro y los cuadros se reparten entre
+varios procesos. Con `"procesos": "auto"`, la cantidad se ajusta al PC: no más que los núcleos
+disponibles y no más de los que caben en `fraccion_ram` de la RAM disponible. Con todas las
+amplitudes en 0, la escena se calcula una sola vez y la corrida es más rápida.
 
 ## configuracion.py
 
@@ -37,6 +44,8 @@ Todas las variables están en el diccionario `CONFIG`, cada una con su unidad en
 | `sensor` | tasas de cuadro posibles [cuadros/s], exposición [s], ganancia [DN/((cd/m²)·s)], gamma, semilla del sorteo de fps |
 | `senal` | forma de s(t): `constante`, `parpadeo` o `rizado`, y sus parámetros |
 | `simulacion` | duración del video [s] y luz ambiente [cd/m²] |
+| `vibracion` | amplitudes RMS de los tres giros [grados] y los tres desplazamientos [m], frecuencia dominante [Hz], amortiguamiento, frecuencias simuladas [Hz] y semilla |
+| `computo` | cantidad de procesos (`"auto"` o un número), parte de la RAM que se puede usar y RAM por píxel de cada proceso [B/px] |
 | `salidas` | carpeta de resultados y carpeta del Escritorio de Windows |
 
 ## Qué genera cada corrida
@@ -48,10 +57,16 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
   la exposición, en s), `intervalo_ms` (tiempo hasta el cuadro siguiente; `nan` en el último) y `factor`
   (promedio de s(t) durante la exposición).
 - `como_se_genera_un_cuadro.png`: figura de 4 paneles: la escena 3D con algunos rayos, la imagen de
-  luminancia, la señal con la exposición de cada cuadro (primeros 1,2 s) y los cuadros más brillante y más oscuro.
+  luminancia con la cámara en reposo, la señal con la exposición de cada cuadro (primeros 1,2 s) y los cuadros
+  más brillante y más oscuro del video.
+- `movimiento_luminaria.png`: desplazamiento horizontal y vertical [px] del centro de la luminaria en la imagen,
+  cuadro a cuadro, respecto de la cámara en reposo. La línea es el centro proyectado con la pose de cada cuadro;
+  los puntos, el centro de los píxeles que ven la luminaria en ese cuadro.
 - `parametros_usados.json`: copia exacta de `configuracion.py` en esa corrida.
 - `informe.md`: fecha, commit de git, tiempo de cómputo, datos de la escena y de la cámara (fps real,
-  intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), modelos usados y limitaciones.
+  intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), vibración (amplitudes pedidas
+  y obtenidas, movimiento de la luminaria en px y la diferencia entre centro proyectado y medido),
+  núcleos, RAM y procesos usados, modelos y limitaciones.
 
 Al final copia la carpeta a `carpeta_windows`. Si no puede, avisa y los resultados quedan igual en `salidas/`.
 Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
@@ -65,12 +80,19 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
 3. **Iluminancia y superficies lambertianas** (`escena.py`, `camara.py`). La luminaria se trata como un punto
    en su centro: E = I0 · cos θe · cos θi / r² [lux]. Cada superficie se ve con L = ρ · E / π, más la luz ambiente.
 4. **Superposición** (`senal.py`). Toda la luz viene de la luminaria: L(x, y, t) = s(t) · L0(x, y).
-   La imagen de luminancia L0 se calcula una sola vez y cada cuadro es esa imagen por un número.
+   Cada cuadro es la imagen de luminancia L0 por un número. Sin vibración, L0 se calcula una sola vez;
+   con vibración, se calcula con la pose de la cámara en cada cuadro.
 5. **Obturador global** (`sensor.py`). Todos los píxeles se exponen a la vez; el factor de cada cuadro es el
    promedio de s(t) entre el inicio del cuadro y t_exp después.
 6. **Tasa de cuadros inestable** (`sensor.py`). Cada intervalo entre cuadros es 1/fps, con fps elegido al azar
    de `fps_posibles` (igual probabilidad, independiente del intervalo anterior).
 7. **Sensor** (`sensor.py`). DN = 255 · min(1, ganancia · L · factor · t_exp / 255)^(1/γ), redondeado a 8 bits.
+8. **Vibración del vehículo** (`vibracion.py`, `camara.py`). Tres giros del vehículo (cabeceo, guiñada, alabeo)
+   y tres desplazamientos, en ejes del túnel. Cada uno es un proceso gaussiano independiente, con el RMS pedido
+   y el espectro de un sistema masa-resorte-amortiguador, S(f) ∝ 1/((f0² − f²)² + (2ζ·f0·f)²). Se genera por
+   representación espectral, q(t) = Σ A_n cos(2π f_n t + fase_n), con fases al azar (Shinozuka y Deodatis, 1991).
+   La pose se toma en la mitad de la exposición de cada cuadro: R = R_vehículo · R_inclinación, con
+   R_vehículo = R_y(guiñada) · R_x(cabeceo) · R_z(alabeo).
 
 Las limitaciones de la versión con que se hizo cada corrida quedan escritas en su `informe.md`.
 
@@ -82,10 +104,12 @@ simular.py         programa principal
 requirements.txt   paquetes de Python
 tunelocc/
   escena.py        túnel, luminaria e iluminancia
-  camara.py        cámara pinhole e imagen de luminancia
+  camara.py        cámara pinhole, pose, proyección e imagen de luminancia
   senal.py         s(t): constante, parpadeo, rizado de 100 Hz
   sensor.py        exposición, fps inestable, saturación, gamma y foto de 8 bits
-  figuras.py       figura explicativa de 4 paneles
+  vibracion.py     vibración de la cámara (representación espectral)
+  paralelo.py      cálculo de los cuadros en varios procesos, según núcleos y RAM
+  figuras.py       figura explicativa de 4 paneles y figura del movimiento de la luminaria
 ```
 
 ## Ejercicios para entenderlo
