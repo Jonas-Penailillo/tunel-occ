@@ -7,7 +7,8 @@ figura_cuadro: como se genera cada cuadro del video.
   3. Senal de la luminaria y la exposicion de cada cuadro (con fps real).
   4. Dos cuadros del video: luminaria alta y luminaria baja.
 
-figura_movimiento: cuanto se mueve la luminaria en la imagen, cuadro a cuadro.
+figura_movimiento: cuanto se mueve la luminaria en la imagen, cuadro a cuadro, y
+  (con vibracion) un recorte ampliado de la luminaria sin y con desenfoque por movimiento.
 """
 import numpy as np
 import matplotlib
@@ -112,13 +113,19 @@ def figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen, ruta,
     plt.close(fig)
 
 
-def figura_movimiento(t_cuadros, d_proy, d_med, ruta):
+def figura_movimiento(t_cuadros, d_proy, d_med, ruta, recortes=None):
     """Desplazamiento de la luminaria en la imagen [px] respecto de la camara en reposo.
 
     d_proy: (n, 2) con (du, dv) del centro de la luminaria proyectado con la pose de cada cuadro.
     d_med:  (n, 2) con (du, dv) del centro de los pixeles que ven la luminaria en cada cuadro.
+    recortes: None, o dict con sin, con (recortes de 8 bits), k (cuadro), n (subinstantes)
+              y recorrido [px] de la luminaria dentro de la exposicion.
     """
-    fig, ejes = plt.subplots(2, 1, figsize=(11, 6), sharex=True)
+    fig = plt.figure(figsize=(11, 6 if recortes is None else 10.5))
+    grilla = fig.add_gridspec(2 if recortes is None else 3, 2,
+                              height_ratios=[1, 1] if recortes is None else [1, 1, 1.9])
+    ejes = [fig.add_subplot(grilla[0, :])]
+    ejes.append(fig.add_subplot(grilla[1, :], sharex=ejes[0]))
     fig.suptitle("Movimiento de la luminaria en la imagen por la vibración", fontsize=14,
                  weight="bold", x=0.02, ha="left")
     nombres = ("horizontal Δu [px]  (positivo: a la derecha)", "vertical Δv [px]  (positivo: hacia abajo)")
@@ -132,6 +139,21 @@ def figura_movimiento(t_cuadros, d_proy, d_med, ruta):
         ax.spines[["top", "right"]].set_visible(False)
     ejes[0].legend(fontsize=8, frameon=False, loc="upper right")
     ejes[1].set_xlabel("tiempo [s]")
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    ejes[0].tick_params(labelbottom=False)
+
+    if recortes is not None:
+        # recorte ampliado: cada pixel se dibuja como un cuadrado, sin suavizar
+        titulos = ("sin desenfoque (cámara quieta en la mitad de la exposición)",
+                   f"con desenfoque ({recortes['n']} subinstantes)" if recortes["n"] > 1
+                   else "del video, con N = 1 (igual que sin desenfoque)")
+        for n, (clave, titulo) in enumerate(zip(("sin", "con"), titulos)):
+            ax = fig.add_subplot(grilla[2, n])
+            ax.imshow(recortes[clave], cmap="gray", vmin=0, vmax=255, interpolation="nearest")
+            ax.set_xticks([]); ax.set_yticks([])
+            ax.set_title(titulo, fontsize=10, loc="left")
+        fig.text(0.02, 0.012, f"Recortes ampliados del cuadro {recortes['k']}, el de mayor recorrido de la luminaria "
+                 f"dentro de la exposición ({recortes['recorrido']:.1f} px); "
+                 f"{recortes['sin'].shape[0]} × {recortes['sin'].shape[1]} px.", fontsize=10, color=GRIS)
+    fig.tight_layout(rect=(0, 0 if recortes is None else 0.03, 1, 0.95))
     fig.savefig(ruta, dpi=130)
     plt.close(fig)

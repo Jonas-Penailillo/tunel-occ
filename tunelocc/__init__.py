@@ -2,4 +2,4 @@
 from .escena import Tunel, Luminaria
 from .camara import Camara, imagen_luminancia, centro_en_imagen
 from .vibracion import Vibracion
-from . import senal, sensor, paralelo
+from . import senal, sensor, paralelo, desenfoque

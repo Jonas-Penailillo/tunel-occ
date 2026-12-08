@@ -26,8 +26,9 @@ También avisa si la vibración se repite dentro del video (1/`df_hz` menor que 
 `f_max_hz` es menor que 5 veces `f0_hz`.
 Para volver a los valores guardados en git: `git checkout -- configuracion.py`.
 
-Con vibración, la escena se recalcula completa en cada cuadro y los cuadros se reparten entre
-varios procesos. Con `"procesos": "auto"`, la cantidad se ajusta al PC: no más que los núcleos
+Con vibración, la cámara también se mueve dentro de la exposición: cada cuadro se calcula en varios
+subinstantes (desenfoque por movimiento), la escena se recalcula completa en cada uno y los cuadros
+se reparten entre varios procesos. Con `"procesos": "auto"`, la cantidad se ajusta al PC: no más que los núcleos
 disponibles y no más de los que caben en `fraccion_ram` de la RAM disponible. Con todas las
 amplitudes en 0, la escena se calcula una sola vez y la corrida es más rápida.
 
@@ -50,6 +51,7 @@ Todas las variables están en el diccionario `CONFIG`, cada una con su unidad en
 | `senal` | forma de s(t): `constante`, `parpadeo` o `rizado`, y sus parámetros |
 | `simulacion` | duración del video [s] y luz ambiente [cd/m²] |
 | `vibracion` | amplitudes RMS de los tres giros [grados] y los tres desplazamientos [m], frecuencia dominante [Hz], amortiguamiento, frecuencias simuladas [Hz] y semilla |
+| `desenfoque` | subinstantes por cuadro (`"auto"` o un número fijo), paso máximo de la imagen entre subinstantes [px], máximo de subinstantes y subinstantes de la referencia en la prueba de convergencia |
 | `computo` | cantidad de procesos (`"auto"` o un número), parte de la RAM que se puede usar, RAM por píxel de cada proceso [B/px] y filas por bloque al calcular la escena |
 | `salidas` | carpeta de resultados y carpeta del Escritorio de Windows |
 
@@ -66,11 +68,14 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
   más brillante y más oscuro del video.
 - `movimiento_luminaria.png`: desplazamiento horizontal y vertical [px] del centro de la luminaria en la imagen,
   cuadro a cuadro, respecto de la cámara en reposo. La línea es el centro proyectado con la pose de cada cuadro;
-  los puntos, el centro de los píxeles que ven la luminaria en ese cuadro.
+  los puntos, el centro de los píxeles que ven la luminaria en ese cuadro (con desenfoque, ambos son el promedio
+  de los subinstantes). Con vibración, abajo hay un recorte ampliado de la luminaria sin y con desenfoque, en el
+  cuadro en que más se mueve dentro de la exposición.
 - `parametros_usados.json`: copia exacta de `configuracion.py` en esa corrida.
 - `informe.md`: fecha, commit de git, tiempo de cómputo, datos de la escena y de la cámara (fps real,
   intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), vibración (amplitudes pedidas
   y obtenidas, movimiento de la luminaria en px y la diferencia entre centro proyectado y medido),
+  desenfoque (subinstantes por cuadro, puntos de control, estela y prueba de convergencia),
   núcleos, RAM y procesos usados, modelos y limitaciones.
 
 Al final copia la carpeta a `carpeta_windows`. Si no puede, avisa y los resultados quedan igual en `salidas/`.
@@ -87,8 +92,8 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
 4. **Superposición** (`senal.py`). Toda la luz viene de la luminaria: L(x, y, t) = s(t) · L0(x, y).
    Cada cuadro es la imagen de luminancia L0 por un número. Sin vibración, L0 se calcula una sola vez;
    con vibración, se calcula con la pose de la cámara en cada cuadro.
-5. **Obturador global** (`sensor.py`). Todos los píxeles se exponen a la vez; el factor de cada cuadro es el
-   promedio de s(t) entre el inicio del cuadro y t_exp después.
+5. **Obturador global** (`sensor.py`). Todos los píxeles se exponen a la vez y acumulan luz durante t_exp.
+   Sin movimiento, el factor de cada cuadro es el promedio de s(t) entre el inicio del cuadro y t_exp después.
 6. **Tasa de cuadros inestable** (`sensor.py`). Cada intervalo entre cuadros es 1/fps, con fps elegido al azar
    de `fps_posibles` (igual probabilidad, independiente del intervalo anterior).
 7. **Sensor** (`sensor.py`). DN = 255 · min(1, ganancia · L · factor · t_exp / 255)^(1/γ), redondeado a 8 bits.
@@ -96,8 +101,15 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
    y tres desplazamientos, en ejes del túnel. Cada uno es un proceso gaussiano independiente, con el RMS pedido
    y el espectro de un sistema masa-resorte-amortiguador, S(f) ∝ 1/((f0² − f²)² + (2ζ·f0·f)²). Se genera por
    representación espectral, q(t) = Σ A_n cos(2π f_n t + fase_n), con fases al azar (Shinozuka y Deodatis, 1991).
-   La pose se toma en la mitad de la exposición de cada cuadro: R = R_vehículo · R_inclinación, con
-   R_vehículo = R_y(guiñada) · R_x(cabeceo) · R_z(alabeo).
+   La pose de la cámara es R = R_vehículo · R_inclinación, con R_vehículo = R_y(guiñada) · R_x(cabeceo) · R_z(alabeo).
+9. **Desenfoque por movimiento** (`desenfoque.py`, `paralelo.py`). El sensor acumula ∫ s(t)·L0(x, y; pose(t)) dt.
+   La exposición se divide en N subintervalos: ∫ ≈ (t_exp/N)·Σ_j s̄_j·L0(x, y; pose(τ_j)), con τ_j el punto medio
+   y s̄_j el promedio de s(t) en el subintervalo; la saturación va al final (Cook, Porter y Carpenter, 1984;
+   Potmesil y Chakravarty, 1983). s(t) se integra completa porque puede cambiar mucho más rápido que la pose;
+   así la luz total del cuadro no depende de N y con N = 1 se obtiene el paso 2. Con `"auto"`,
+   N = ⌈v_max·t_exp / paso_px⌉ para que entre subinstantes ningún punto de control se mueva más de `paso_px`.
+   Los puntos de control son la luminaria, lo que se ve en las 4 esquinas (la rotación mueve más los bordes)
+   y el punto visible más cercano en profundidad (la traslación mueve f·T/Z píxeles).
 
 Las limitaciones de la versión con que se hizo cada corrida quedan escritas en su `informe.md`.
 
@@ -113,6 +125,7 @@ tunelocc/
   senal.py         s(t): constante, parpadeo, rizado de 100 Hz
   sensor.py        exposición, fps inestable, saturación, gamma y foto de 8 bits
   vibracion.py     vibración de la cámara (representación espectral)
+  desenfoque.py    subinstantes de cada cuadro y movimiento dentro de la exposición
   paralelo.py      cálculo de los cuadros en varios procesos, según núcleos y RAM
   figuras.py       figura explicativa de 4 paneles y figura del movimiento de la luminaria
 ```

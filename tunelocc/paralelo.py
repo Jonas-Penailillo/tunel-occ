@@ -1,15 +1,17 @@
 """
 paralelo.py - Calcula los cuadros en varios procesos a la vez.
 
-Con vibracion, la camara cambia de pose en cada cuadro y la escena se recalcula
-completa: un rayo por pixel con la pose de ese cuadro (es lo exacto). Los
-cuadros no dependen unos de otros, asi que se reparten entre los nucleos.
+Con vibracion, la camara cambia de pose dentro de cada cuadro y la escena se
+recalcula completa en cada subinstante: un rayo por pixel con la pose de ese
+instante (es lo exacto). Los cuadros no dependen unos de otros, asi que se
+reparten entre los nucleos.
 
 La cantidad de procesos se ajusta al PC donde se corre: no mas que los nucleos
 disponibles y no mas de los que caben en una parte de la RAM disponible.
 """
 import os
 import multiprocessing as mp
+import numpy as np
 from . import sensor
 from .camara import imagen_luminancia, centro_en_imagen
 
@@ -41,13 +43,39 @@ def _iniciar(tunel, lum, l_ambiente, sen, d_cam, filas_por_bloque):
                   filas_por_bloque=filas_por_bloque)
 
 
-def cuadro(camara_y_factor):
-    """Un cuadro: escena con la pose de esa camara, foto de 8 bits y centro de la luminaria."""
-    cam, factor = camara_y_factor
+def cuadro(tarea):
+    """Un cuadro: foto de 8 bits, centro de la luminaria [px] y pixeles que la ven.
+
+    tarea = (camaras, pesos): una camara por subinstante y el promedio de s(t) en su
+    subintervalo. La luz se suma antes del sensor (la saturacion va al final):
+        L_total = suma_j pesos_j * L_j,   foto con factor 1/N.
+    Con un solo subinstante es exactamente el calculo del paso 2. El centro y los
+    pixeles de la luminaria son el promedio de los subinstantes.
+    """
+    camaras, pesos = tarea
     d = _comun
-    L, en_lum = imagen_luminancia(cam, d["tunel"], d["lum"], d["l_ambiente"], d["d_cam"], d["filas_por_bloque"])
-    foto = sensor.foto(L, factor, d["sen"]["t_exp"], d["sen"]["ganancia"], d["sen"]["gamma"])
-    return foto, centro_en_imagen(en_lum), int(en_lum.sum())
+    sen = d["sen"]
+
+    def escena(cam):
+        return imagen_luminancia(cam, d["tunel"], d["lum"], d["l_ambiente"], d["d_cam"], d["filas_por_bloque"])
+
+    if len(camaras) == 1:                                  # sin desenfoque: igual que el paso 2
+        L, en_lum = escena(camaras[0])
+        foto = sensor.foto(L, pesos[0], sen["t_exp"], sen["ganancia"], sen["gamma"])
+        return foto, centro_en_imagen(en_lum), float(en_lum.sum())
+
+    suma = 0.0                                             # luz acumulada, antes de saturar
+    centros, n_lum = [], []
+    for cam, peso in zip(camaras, pesos):
+        L, en_lum = escena(cam)
+        suma = suma + peso * L
+        centros.append(centro_en_imagen(en_lum))
+        n_lum.append(en_lum.sum())
+    foto = sensor.foto(suma, 1.0 / len(camaras), sen["t_exp"], sen["ganancia"], sen["gamma"])
+    centros = np.array(centros)
+    visibles = np.isfinite(centros[:, 0])                  # subinstantes en que se ve la luminaria
+    centro = tuple(centros[visibles].mean(axis=0)) if visibles.any() else (np.nan, np.nan)
+    return foto, centro, float(np.mean(n_lum))
 
 
 def abrir(n_procesos, tunel, lum, l_ambiente, sen, d_cam, filas_por_bloque):

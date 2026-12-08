@@ -82,7 +82,7 @@ class Camara:
         """
         q = (np.asarray(punto, dtype=float) - np.asarray(self.posicion, dtype=float)) @ self.rotacion()
         f = self.focal_px
-        return f * q[0] / q[2] + self.ancho_px / 2, -f * q[1] / q[2] + self.alto_px / 2
+        return f * q[..., 0] / q[..., 2] + self.ancho_px / 2, -f * q[..., 1] / q[..., 2] + self.alto_px / 2
 
 
 def centro_en_imagen(mascara):
@@ -93,10 +93,8 @@ def centro_en_imagen(mascara):
     return i.mean() + 0.5, j.mean() + 0.5
 
 
-def _luminancia_bloque(camara, tunel, lum, l_ambiente, d_cam):
-    """Luminancia [cd/m^2] de un bloque de pixeles (d_cam: sus direcciones en ejes de la camara)."""
-    o = np.array(camara.posicion, dtype=float)
-    d = camara.rayos(d_cam)
+def _impactos(o, d, tunel):
+    """Superficie (0 piso, 1 techo, 2 der, 3 izq) y punto [m] donde cada rayo toca el tunel."""
     inf = np.inf
     with np.errstate(divide="ignore", invalid="ignore"):
         # distancia t del rayo a cada plano (solo valores positivos sirven)
@@ -108,6 +106,39 @@ def _luminancia_bloque(camara, tunel, lum, l_ambiente, d_cam):
     cual = np.argmin(T, axis=-1)                 # 0 piso, 1 techo, 2 der, 3 izq
     t = np.min(T, axis=-1)
     p = o + d * t[..., None]                     # punto que ve cada pixel
+    return cual, p
+
+
+def punto_visible_mas_cercano(camara, tunel, filas_por_bloque=None):
+    """Pixel (j, i), punto [m] y profundidad Z [m] del punto visible mas cercano a la camara.
+
+    La profundidad es la distancia medida sobre el eje optico: es la que divide en la
+    proyeccion, asi que un desplazamiento T de la camara mueve ese punto f*T/Z pixeles.
+    """
+    d_cam = camara.direcciones_camara()
+    o = np.array(camara.posicion, dtype=float)
+    filas = filas_por_bloque or d_cam.shape[0]
+    mejor = (np.inf, None, None)
+    for f in range(0, d_cam.shape[0], filas):
+        _, p = _impactos(o, camara.rayos(d_cam[f:f + filas]), tunel)
+        z = ((p - o) @ camara.rotacion())[..., 2]
+        j, i = np.unravel_index(np.argmin(z), z.shape)
+        if z[j, i] < mejor[0]:
+            mejor = (z[j, i], (f + j, i), p[j, i])
+    return mejor[1], mejor[2], mejor[0]
+
+
+def puntos_vistos(camara, tunel, pixeles):
+    """Puntos [m] del tunel que la camara ve en los pixeles [(j, i), ...] dados."""
+    j, i = np.array(pixeles).T
+    _, p = _impactos(np.array(camara.posicion, dtype=float), camara.rayos(camara.direcciones_camara()[j, i]), tunel)
+    return p
+
+
+def _luminancia_bloque(camara, tunel, lum, l_ambiente, d_cam):
+    """Luminancia [cd/m^2] de un bloque de pixeles (d_cam: sus direcciones en ejes de la camara)."""
+    o = np.array(camara.posicion, dtype=float)
+    cual, p = _impactos(o, camara.rayos(d_cam), tunel)
 
     normales = NORMALES[cual]
     rho = np.where(cual == 0, tunel.rho_piso, tunel.rho_paredes)

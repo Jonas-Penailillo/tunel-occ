@@ -59,10 +59,17 @@ CONFIG = {
         "df_hz": 0.025,                # Hz, separacion entre frecuencias; 1/df_hz debe superar duracion_s
         "semilla": 2,                  # sin unidad; misma semilla = misma vibracion (distinta a la del sensor)
     },
+    "desenfoque": {
+        # la camara tambien se mueve dentro de la exposicion: N subinstantes por cuadro
+        "n_subinstantes": "auto",      # "auto" = segun paso_px; o un numero entero fijo (1 = como el paso 2)
+        "paso_px": 0.5,                # px, desplazamiento maximo de la imagen entre subinstantes (con "auto")
+        "n_max": 128,                  # subinstantes maximos por cuadro con "auto" (acota el tiempo de calculo)
+        "n_referencia": 64,            # subinstantes de la referencia en la prueba de convergencia
+    },
     "computo": {
         "procesos": "auto",            # "auto" = segun nucleos y RAM del PC; o un numero entero
         "fraccion_ram": 0.7,           # sin unidad (0 a 1), parte de la RAM disponible que se puede ocupar
-        "ram_por_pixel_B": 50,         # B/px, RAM de un proceso por pixel (medida en 1080p: 33 B/px con bloques de 16 filas)
+        "ram_por_pixel_B": 50,         # B/px, RAM de un proceso por pixel (medida en 1080p con bloques de 16 filas: 33 B/px; 41 con desenfoque)
         "filas_por_bloque": 16,        # filas; la escena se calcula de a este numero de filas (mismo resultado)
     },
     "salidas": {
