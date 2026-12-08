@@ -46,7 +46,8 @@ print(f"Resultados en {carpeta}")
 tunel = Tunel(**c["tunel"])
 lum = Luminaria(**c["luminaria"])
 cam = Camara(**c["camara"])
-L, en_lum = imagen_luminancia(cam, tunel, lum, l_ambiente=c["simulacion"]["l_ambiente"])
+filas = c["computo"]["filas_por_bloque"]
+L, en_lum = imagen_luminancia(cam, tunel, lum, l_ambiente=c["simulacion"]["l_ambiente"], filas_por_bloque=filas)
 s = partial(getattr(senal, c["senal"]["tipo"]), **c["senal"]["parametros"])
 print(f"Escena lista: {cam.ancho_px}x{cam.alto_px} px, {int(en_lum.sum())} px ven la luminaria")
 
@@ -80,7 +81,7 @@ n = len(t_cuadros)
 n_proc, nucleos, ram = paralelo.cantidad_de_procesos(c["computo"], cam.ancho_px * cam.alto_px, n)
 if vib.activa:
     # la camara se mueve: escena completa en cada cuadro, repartida entre procesos
-    pool = paralelo.abrir(n_proc, tunel, lum, c["simulacion"]["l_ambiente"], sen, cam.direcciones_camara())
+    pool = paralelo.abrir(n_proc, tunel, lum, c["simulacion"]["l_ambiente"], sen, cam.direcciones_camara(), filas)
     resultados = pool.imap(paralelo.cuadro, zip(camaras, factores))
     print(f"Vibracion activa: {n_proc} procesos ({nucleos} nucleos, {ram / 2**30:.1f} GiB de RAM disponible)")
 else:
@@ -174,6 +175,7 @@ cuadro están en `tiempos_cuadros.csv`, como en un video de celular con tasa var
 
 ## Cómputo
 - Núcleos disponibles: {nucleos}; RAM disponible al partir: {ram / 2**30:.1f} GiB; procesos usados: {n_proc}.
+- Escena calculada por bloques de {filas} filas (mismo resultado que toda la imagen de una vez, más rápido).
 
 ## Modelos usados
 1. Cámara estenopeica (pinhole) y trazado de rayos contra los planos del túnel: un rayo por el centro de cada píxel.

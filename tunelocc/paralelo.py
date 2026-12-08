@@ -36,20 +36,21 @@ def cantidad_de_procesos(cfg, n_pixeles, n_cuadros):
 _comun = {}    # datos que cada proceso recibe una sola vez, al partir
 
 
-def _iniciar(tunel, lum, l_ambiente, sen, d_cam):
-    _comun.update(tunel=tunel, lum=lum, l_ambiente=l_ambiente, sen=sen, d_cam=d_cam)
+def _iniciar(tunel, lum, l_ambiente, sen, d_cam, filas_por_bloque):
+    _comun.update(tunel=tunel, lum=lum, l_ambiente=l_ambiente, sen=sen, d_cam=d_cam,
+                  filas_por_bloque=filas_por_bloque)
 
 
 def cuadro(camara_y_factor):
     """Un cuadro: escena con la pose de esa camara, foto de 8 bits y centro de la luminaria."""
     cam, factor = camara_y_factor
     d = _comun
-    L, en_lum = imagen_luminancia(cam, d["tunel"], d["lum"], d["l_ambiente"], d["d_cam"])
+    L, en_lum = imagen_luminancia(cam, d["tunel"], d["lum"], d["l_ambiente"], d["d_cam"], d["filas_por_bloque"])
     foto = sensor.foto(L, factor, d["sen"]["t_exp"], d["sen"]["ganancia"], d["sen"]["gamma"])
     return foto, centro_en_imagen(en_lum), int(en_lum.sum())
 
 
-def abrir(n_procesos, tunel, lum, l_ambiente, sen, d_cam):
+def abrir(n_procesos, tunel, lum, l_ambiente, sen, d_cam, filas_por_bloque):
     """Crea los procesos con 'fork' (Linux y WSL): heredan los datos sin enviarlos uno por uno."""
     return mp.get_context("fork").Pool(n_procesos, initializer=_iniciar,
-                                       initargs=(tunel, lum, l_ambiente, sen, d_cam))
+                                       initargs=(tunel, lum, l_ambiente, sen, d_cam, filas_por_bloque))

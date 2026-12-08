@@ -31,6 +31,11 @@ varios procesos. Con `"procesos": "auto"`, la cantidad se ajusta al PC: no más 
 disponibles y no más de los que caben en `fraccion_ram` de la RAM disponible. Con todas las
 amplitudes en 0, la escena se calcula una sola vez y la corrida es más rápida.
 
+La escena se calcula de a `filas_por_bloque` filas. Cada píxel se calcula sin mirar a los demás,
+así que el resultado es idéntico al de calcular toda la imagen de una vez; lo que cambia es que
+los arreglos temporales de un bloque caben en la caché del procesador. Con 16 filas, cada proceso
+usa unos 33 B/px en vez de 265 B/px y el cálculo es más rápido.
+
 ## configuracion.py
 
 Todas las variables están en el diccionario `CONFIG`, cada una con su unidad en el comentario.
@@ -45,7 +50,7 @@ Todas las variables están en el diccionario `CONFIG`, cada una con su unidad en
 | `senal` | forma de s(t): `constante`, `parpadeo` o `rizado`, y sus parámetros |
 | `simulacion` | duración del video [s] y luz ambiente [cd/m²] |
 | `vibracion` | amplitudes RMS de los tres giros [grados] y los tres desplazamientos [m], frecuencia dominante [Hz], amortiguamiento, frecuencias simuladas [Hz] y semilla |
-| `computo` | cantidad de procesos (`"auto"` o un número), parte de la RAM que se puede usar y RAM por píxel de cada proceso [B/px] |
+| `computo` | cantidad de procesos (`"auto"` o un número), parte de la RAM que se puede usar, RAM por píxel de cada proceso [B/px] y filas por bloque al calcular la escena |
 | `salidas` | carpeta de resultados y carpeta del Escritorio de Windows |
 
 ## Qué genera cada corrida

@@ -93,8 +93,8 @@ def centro_en_imagen(mascara):
     return i.mean() + 0.5, j.mean() + 0.5
 
 
-def imagen_luminancia(camara, tunel, lum, l_ambiente=0.0, d_cam=None):
-    """Luminancia [cd/m^2] vista por cada pixel cuando la luminaria esta al 100 %."""
+def _luminancia_bloque(camara, tunel, lum, l_ambiente, d_cam):
+    """Luminancia [cd/m^2] de un bloque de pixeles (d_cam: sus direcciones en ejes de la camara)."""
     o = np.array(camara.posicion, dtype=float)
     d = camara.rayos(d_cam)
     inf = np.inf
@@ -119,4 +119,23 @@ def imagen_luminancia(camara, tunel, lum, l_ambiente=0.0, d_cam=None):
     en_lum = ((cual == 1) & (np.abs(p[..., 0]) <= lum.ancho / 2)
               & (np.abs(p[..., 2] - lum.z) <= lum.largo / 2))
     L[en_lum] = lum.luminancia
+    return L, en_lum
+
+
+def imagen_luminancia(camara, tunel, lum, l_ambiente=0.0, d_cam=None, filas_por_bloque=None):
+    """Luminancia [cd/m^2] vista por cada pixel cuando la luminaria esta al 100 %.
+
+    Se calcula de a filas_por_bloque filas (None = toda la imagen de una vez). Cada
+    pixel se calcula sin mirar a los demas, asi que el resultado es identico; lo que
+    cambia es que los arreglos temporales de un bloque caben en la cache del
+    procesador y no hay que traerlos de la RAM (Lam, Rothberg y Wolf, ASPLOS 1991).
+    """
+    if d_cam is None:
+        d_cam = camara.direcciones_camara()
+    filas = filas_por_bloque or d_cam.shape[0]
+    L = np.empty(d_cam.shape[:2])
+    en_lum = np.empty(d_cam.shape[:2], dtype=bool)
+    for f in range(0, d_cam.shape[0], filas):
+        L[f:f + filas], en_lum[f:f + filas] = _luminancia_bloque(camara, tunel, lum, l_ambiente,
+                                                                 d_cam[f:f + filas])
     return L, en_lum

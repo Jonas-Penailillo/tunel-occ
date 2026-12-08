@@ -62,7 +62,8 @@ CONFIG = {
     "computo": {
         "procesos": "auto",            # "auto" = segun nucleos y RAM del PC; o un numero entero
         "fraccion_ram": 0.7,           # sin unidad (0 a 1), parte de la RAM disponible que se puede ocupar
-        "ram_por_pixel_B": 300,        # B/px, RAM de un proceso por pixel (medida: 233 B/px en 1080p; 300 deja margen)
+        "ram_por_pixel_B": 50,         # B/px, RAM de un proceso por pixel (medida en 1080p: 33 B/px con bloques de 16 filas)
+        "filas_por_bloque": 16,        # filas; la escena se calcula de a este numero de filas (mismo resultado)
     },
     "salidas": {
         "carpeta_local": "salidas",    # carpeta de resultados dentro del repositorio
