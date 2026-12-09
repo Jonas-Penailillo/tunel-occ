@@ -150,7 +150,7 @@ def figura_movimiento(t_cuadros, d_proy, d_med, ruta, recortes=None):
 
     if recortes is not None:
         # recorte ampliado: cada pixel se dibuja como un cuadrado, sin suavizar
-        titulos = ("sin desenfoque (cámara quieta en la mitad de la exposición)",
+        titulos = ("sin desenfoque (cámara quieta en la mitad de la exposición de cada línea)",
                    f"con desenfoque ({recortes['n']} subinstantes)" if recortes["n"] > 1
                    else "del video, con N = 1 (igual que sin desenfoque)")
         for n, (clave, titulo) in enumerate(zip(("sin", "con"), titulos)):
@@ -354,5 +354,49 @@ def figura_lectura(lec, t_cuadros, t_exp, s, foto, perfil, medicion, ancho_teo, 
 
     fig.text(0.02, -0.03, "Barras: ventana de exposición de 12 líneas de muestra, dibujadas más gruesas que una línea. "
              "Trazos negros: instante de lectura de cada línea.", fontsize=9, color=GRIS)
+    fig.savefig(ruta, dpi=110, bbox_inches="tight")
+    plt.close(fig)
+
+
+def figura_gelatina(gel, omega, marca, ruta):
+    """Efecto gelatina en la prueba con giro constante: la marca en reposo y en el cuadro, y su corrimiento.
+
+    gel: dict de simular.py con filas, du_med, du_exa (corrimientos [px]), pendientes, c_rep y c_med
+    (centros por fila [px]), recorte_rep y recorte_cuadro (fotos de 8 bits) y ok (filas que sirven).
+    """
+    fig = plt.figure(figsize=(12, 7))
+    gs = fig.add_gridspec(1, 3, width_ratios=[0.55, 0.55, 2.2], wspace=0.35)
+    fig.suptitle(f"Efecto gelatina: paneo de ω = {omega:g} rad/s, marca en la pared {marca['pared']} a z = {marca['z_m']:g} m",
+                 fontsize=14, weight="bold", x=0.02, ha="left")
+    filas = gel["filas"].astype(int)
+    f0, f1 = max(filas.min() - 20, 0), min(filas.max() + 21, len(gel["c_rep"]))
+    u_c = int(np.nanmean(gel["c_rep"][gel["ok"]]))
+    cols = slice(max(u_c - 45, 0), u_c + 45)
+    for ax, foto, centros, titulo in ((fig.add_subplot(gs[0, 0]), gel["recorte_rep"], gel["c_rep"], "en reposo"),
+                                      (fig.add_subplot(gs[0, 1]), gel["recorte_cuadro"], gel["c_med"], "cuadro 0")):
+        ax.imshow(foto[f0:f1, cols], cmap="gray", vmin=0, vmax=255, aspect="auto", interpolation="nearest",
+                  extent=(cols.start, cols.stop, f1, f0))
+        ax.plot(np.where(gel["ok"], centros, np.nan)[f0:f1], np.arange(f0, f1) + 0.5, color=NAR, lw=1.2)
+        ax.set_title(titulo, fontsize=10, loc="left")
+        ax.set_xlabel("columna [px]")
+    fig.axes[0].set_ylabel("fila de la imagen")
+    fig.axes[1].tick_params(labelleft=False)
+    ax = fig.add_subplot(gs[0, 2])
+    cada = max(1, len(filas) // 150)                      # puntos medidos: uno de cada 'cada' filas
+    corte = np.concatenate([[False], np.diff(filas) > 1])  # filas descartadas entremedio: la linea se corta
+    ax.plot(np.where(corte, np.nan, gel["du_exa"]), filas, color=NAR, lw=2, label="solución exacta (proyección pinhole)")
+    ax.plot(gel["du_med"][::cada], filas[::cada], "o", color=AZUL, ms=3, label="medido en la imagen")
+    ax.invert_yaxis()
+    ax.set_xlabel("corrimiento Δu respecto de la cámara en reposo [px]")
+    ax.set_ylabel("fila de la imagen")
+    ax.set_title(f"pendiente medida {gel['p_med']:.6f} px/fila; exacta {gel['p_exa']:.6f} px/fila "
+                 f"({100 * (gel['p_med'] / gel['p_exa'] - 1) if gel['p_exa'] else 0:+.2f} %)\n"
+                 f"error RMS {gel['rms']:.3f} px; (f + x²/f)·ω·t_línea = {gel['p_formula']:.6f}; "
+                 f"f·ω·t_línea = {gel['p_simple']:.6f}", fontsize=10, loc="left")
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=9, frameon=False, loc="upper left")
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.text(0.02, -0.02, "Línea naranja sobre los recortes: centro de la marca medido en cada fila (centroide de cuánto "
+             "la marca oscurece la fila).", fontsize=9, color=GRIS)
     fig.savefig(ruta, dpi=110, bbox_inches="tight")
     plt.close(fig)

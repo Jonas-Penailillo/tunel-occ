@@ -30,7 +30,9 @@ Para volver a los valores guardados en git: `git checkout -- configuracion.py`.
 
 Con vibración, la cámara también se mueve dentro de la exposición: cada cuadro se calcula en varios
 subinstantes (desenfoque por movimiento), la escena se recalcula completa en cada uno y los cuadros
-se reparten entre varios procesos. Con `"procesos": "auto"`, la cantidad se ajusta al PC: no más que los núcleos
+se reparten entre varios procesos. Con obturador rodante o global reset, cada línea usa además la pose de
+su propia ventana de exposición (efecto gelatina); con los valores por defecto (exposición de 2 ms) la corrida
+tarda casi lo mismo que con una pose por cuadro, y con exposiciones largas (1/60 s) unas 4 veces más. Con `"procesos": "auto"`, la cantidad se ajusta al PC: no más que los núcleos
 disponibles y no más de los que caben en `fraccion_ram` de la RAM disponible. Con `"modo": "ninguna"`
 (o todas las amplitudes en 0), la escena se calcula una sola vez y la corrida es más rápida.
 
@@ -48,11 +50,12 @@ Todas las variables están en el diccionario `CONFIG`, cada una con su unidad en
 |---|---|
 | `tunel` | ancho y alto del túnel [m]; reflectancia del piso y de paredes y techo [0 a 1] |
 | `luminaria` | posición `z` a lo largo del túnel [m], largo y ancho [m], flujo con s(t) = 1 [lm] |
+| `marca` | línea vertical pintada en una pared para medir el efecto gelatina: `activa` (apagada por defecto, así el video normal no cambia), pared (`"derecha"` o `"izquierda"`), posición `z_m` [m], ancho [m] y reflectancia; y los criterios de la prueba: tolerancia de la pendiente (1 %) y error RMS máximo [px] |
 | `camara` | posición (x, y, z) [m], inclinación hacia arriba [grados], campo de visión horizontal [grados], resolución [px] |
 | `sensor` | tasas de cuadro posibles [cuadros/s], exposición [s], ganancia [DN/((cd/m²)·s)], gamma, semilla del sorteo de fps |
 | `senal` | forma de s(t): `constante`, `parpadeo` o `rizado`, y sus parámetros. Por defecto, rizado de 100 Hz (red de 50 Hz rectificada) con r = 0.05, una estimación con su fuente en el comentario |
 | `simulacion` | duración del video [s] y luz ambiente [cd/m²] |
-| `vibracion` | `modo`: `"vehiculo"` (LHD), `"pared"` (cámara fija a la roca) o `"ninguna"`. Vehículo: aceleración RMS de cada eje [rad/s² o m/s²], picos `f1_hz` y `f2_hz` [Hz] con su amortiguamiento, parte de la varianza en el segundo pico, caída bajo `f_caida_hz` [Hz] y banda [Hz]. Pared: velocidad RMS [m/s], velocidad de onda en la roca [m/s] y banda [Hz]. Comunes: separación entre frecuencias [Hz], semilla y largo de los trozos de Welch [s] (`welch_segmento_s`) |
+| `vibracion` | `modo`: `"vehiculo"` (LHD), `"pared"` (cámara fija a la roca), `"giro"` (prueba sin azar: paneo con velocidad angular constante `omega_rad_s` [rad/s] en torno al eje vertical de la cámara) o `"ninguna"`. Vehículo: aceleración RMS de cada eje [rad/s² o m/s²], picos `f1_hz` y `f2_hz` [Hz] con su amortiguamiento, parte de la varianza en el segundo pico, caída bajo `f_caida_hz` [Hz] y banda [Hz]. Pared: velocidad RMS [m/s], velocidad de onda en la roca [m/s] y banda [Hz]. Comunes: separación entre frecuencias [Hz], semilla y largo de los trozos de Welch [s] (`welch_segmento_s`) |
 | `lectura` | cómo lee el sensor cada línea: `perfil` (`"personalizado"` o uno de `perfiles`, que fija resolución, fps posibles y lectura), `modo` (`"global"`, `"rodante"` o `"global_reset"`), `t_fila_s` [s] o `t_lectura_s` [s], `orientacion` (`"filas"` o `"columnas"`), `sentido` (`"directo"` o `"inverso"`), líneas leídas a la vez, líneas del sensor por línea de la imagen (binning o escalado), líneas extra leídas antes y después de la imagen (recorte), el umbral [cd/m²] y la fracción que definen las zonas iluminadas, y el mínimo [DN] de los píxeles con que se miden las franjas. Por defecto, el perfil `celular_1080p60`. Los perfiles traen sus fuentes en comentarios |
 | `desenfoque` | subinstantes por cuadro (`"auto"` o un número fijo), paso máximo de la imagen entre subinstantes [px], máximo de subinstantes y subinstantes de la referencia en la prueba de convergencia |
 | `computo` | cantidad de procesos (`"auto"` o un número), parte de la RAM que se puede usar, RAM por píxel de cada proceso [B/px] y filas por bloque al calcular la escena |
@@ -83,13 +86,18 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
   recorte ampliado de las franjas y la luz relativa de cada línea medida en la imagen, con las líneas de la luminaria.
   Con rizado, las franjas son débiles: abajo a la izquierda va el cuadro completo menos el mismo cuadro sin rizado
   (en DN) y a la derecha la luz de cada línea con la sinusoide ajustada.
+- `gelatina.png` (solo en modo `"giro"` con la marca activa): la marca en reposo y en el cuadro 0, y su
+  corrimiento fila por fila, medido en la imagen y exacto.
 - `parametros_usados.json`: copia exacta de la configuración usada en esa corrida (con el perfil de lectura ya aplicado).
 - `informe.md`: fecha, commit de git, tiempo de cómputo, datos de la escena y de la cámara (fps real,
   intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), vibración (modo y, por eje, aceleración,
   velocidad y desplazamiento o ángulo RMS, porcentaje de la varianza bajo 1 Hz, movimiento y estela esperados
   en la imagen, comparados con lo simulado; el espectro; y la diferencia entre centro proyectado y medido),
-  desenfoque (subinstantes por cuadro, puntos de control, estela y prueba de convergencia), lectura del sensor
-  (perfil, modo, t_fila, t_lectura, tiempo muerto, exposición de cada línea, líneas que ocupan la luminaria y el
+  desenfoque (subinstantes por cuadro, puntos de control, estela y prueba de convergencia, también en lectura
+  por líneas), efecto gelatina (en modo giro con la marca: pendiente medida y exacta, error RMS y si pasa;
+  si no, el orden de magnitud con la vibración usada), lectura del sensor
+  (perfil, modo, t_fila, t_lectura, tiempo muerto, exposición de cada línea, cómo se calcula la pose de cada
+  línea y su diferencia con la suma directa, líneas que ocupan la luminaria y el
   piso y las paredes iluminados, cuántas franjas caben en cada zona y el ancho de franja medido contra la teoría;
   con rizado, también el contraste medido contra la teoría y cuántos DN cambian las franjas el cuadro),
   núcleos, RAM y procesos usados, modelos (con referencias y las estimaciones marcadas), limitaciones
@@ -144,8 +152,15 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
     Una línea de la imagen es el promedio de m líneas del sensor (binning o escalado). El tiempo de lectura es
     t_lectura = ⌈N_sensor/g⌉·t_fila y el tiempo muerto T_k − t_lectura absorbe la variación del fps, como el
     blanking vertical de un sensor CMOS. Con una señal cuadrada de frecuencia f, las franjas miden 1/(2·f·t_línea)
-    líneas y cada borde es una rampa de t_exp/t_línea líneas. En los modos rodante y global reset se usa una sola
-    pose por cuadro, la del centro de la ventana de captura (sin desenfoque por movimiento por ahora).
+    líneas y cada borde es una rampa de t_exp/t_línea líneas.
+    En los modos rodante y global reset, cada línea usa la pose de cada subinstante de su propia ventana
+    (Meingast, Geyer y Sastry, 2005): ∫ s(t)·L0(x, y_n; pose(t)) dt ≈ (t_exp/N)·Σ_j p_n,j·L0(x, y_n; pose(τ_n,j)).
+    N es el de 2.2b, ⌈v_max·t_exp/paso_px⌉, con v_max en toda la ventana de captura (Egan et al., 2009). La pose
+    de cada línea sale de fasores: la suma de cosenos de la vibración reordenada (Shinozuka y Deodatis, 1991),
+    exacta y en un producto de matrices; el informe muestra su diferencia con la suma directa. Con m > 1, una
+    pose por línea de la imagen en el promedio de sus m líneas del sensor (el informe muestra la cota del error).
+    Si la cámara gira mientras se leen las líneas, una recta de la escena se inclina (efecto gelatina): para un
+    paneo ω, cada línea queda corrida (f + x²/f)·ω·t_línea respecto de la anterior (Longuet-Higgins y Prazdny, 1980).
     Con un rizado s(t) = 1 + r·sin(2πft), cada línea promedia s(t) en su exposición y las franjas son senoidales,
     de ancho 1/(2·f·t_línea) líneas y contraste r·|sinc(f·t_exp)|, con sinc(x) = sin(πx)/(πx): se anulan si
     t_exp es múltiplo de 1/f (por eso el antibanding de 50 Hz expone en múltiplos de 10 ms). Se miden ajustando al
@@ -166,6 +181,20 @@ compara el ancho de las franjas con 1/(2·f·t_línea) y la rampa del borde con 
 Sin argumento usa la lectura de `configuracion.py` (por defecto, `celular_1080p60`). Termina con código 0 si pasa, 1 si falla y 2 si no aplica
 (por ejemplo, en modo global). Conviene repetirla después de cada cambio.
 
+## Prueba del efecto gelatina
+
+`python pruebas/gelatina.py` (o con el nombre de un perfil) es una prueba de verificación con solución exacta
+(Oberkampf y Roy, 2010). Copia la configuración y cambia en memoria la vibración (modo `"giro"`), la marca
+(activa), la exposición (1/500 s) y la ganancia (para que la pared junto a la marca no sature). Comprueba que:
+1. con ω = 0, una pose por línea da exactamente el cuadro de la cámara fija (paso 3a);
+2. con ω = 0.1, 0.3 y 1 rad/s, la pendiente de la marca medida en el cuadro 0 queda dentro de 1 % de la
+   exacta y el error RMS entre el corrimiento medido y el exacto es menor que 0.1 px. La solución exacta
+   proyecta los bordes de la marca con la ecuación pinhole, escrita aparte del trazado de rayos;
+3. la pendiente es proporcional a ω.
+Termina con código 0 si pasa, 1 si falla y 2 si no aplica (modo distinto de rodante o lectura por columnas).
+Para verlo en una corrida completa: en `configuracion.py`, `vibracion.modo = "giro"`, `marca.activa = True` y
+`duracion_s` = 1.0; el informe trae la comparación y la figura `gelatina.png`.
+
 ## Estructura
 
 ```
@@ -174,17 +203,19 @@ simular.py         programa principal
 requirements.txt   paquetes de Python
 tunelocc/
   escena.py        túnel, luminaria e iluminancia
-  camara.py        cámara pinhole, pose, proyección e imagen de luminancia
+  camara.py        cámara pinhole, pose, proyección e imagen de luminancia (una pose o una por línea; marca)
   senal.py         s(t): constante, parpadeo, rizado de 100 Hz
   sensor.py        exposición, fps inestable, saturación, gamma y foto de 8 bits
-  vibracion.py     vibración de la cámara (representación espectral)
-  desenfoque.py    subinstantes de cada cuadro y movimiento dentro de la exposición
+  vibracion.py     vibración de la cámara (representación espectral, fasores por línea y modo giro)
+  desenfoque.py    subinstantes de cada cuadro (y de cada línea) y movimiento dentro de la exposición
   paralelo.py      cálculo de los cuadros en varios procesos, según núcleos y RAM
   lectura.py       lectura del sensor: perfiles, ventana de cada línea, tiempo muerto y medición de franjas
-  figuras.py       figura explicativa de 4 paneles, movimiento de la luminaria, espectro de la vibración
-                   y diagrama de tiempos de la lectura
+  gelatina.py      efecto gelatina: centro de la marca medido en cada fila y solución exacta (pinhole)
+  figuras.py       figura explicativa de 4 paneles, movimiento de la luminaria, espectro de la vibración,
+                   diagrama de tiempos de la lectura y efecto gelatina
 pruebas/
   franjas_1khz.py  prueba del obturador rodante con una luminaria a 1 kHz
+  gelatina.py      prueba del efecto gelatina con un paneo de velocidad constante
 ```
 
 ## Ejercicios para entenderlo

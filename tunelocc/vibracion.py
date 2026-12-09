@@ -30,8 +30,21 @@ Se genera por representacion espectral (Shinozuka y Deodatis, 1991):
 y sus derivadas son exactas:
 
     d^k q / dt^k = suma_n A_n (2 pi f_n)^k cos(2 pi f_n t + fase_n + k pi / 2)
+
+Pose de cada linea de la imagen (obturador rodante, paso 3b): con fasores, la misma suma
+reordenada. Si la linea n se expone en t0 + o_n,
+
+    q(t0 + o_n) = Re[ suma_f E_nf a_f(t0) ],  E_nf = exp(i 2 pi f o_n),  a_f(t0) = A_f exp(i (2 pi f t0 + fase_f))
+
+E se calcula una vez; en cada cuadro basta un producto de matrices.
+
+Modo "giro" (prueba sin azar): la camara gira con velocidad angular constante omega en torno a su
+propio eje vertical (paneo): R(t) = R_inclinacion * R_y(omega t). Se expresa como giros del vehiculo,
+R_vehiculo = R_inclinacion * R_y(omega t) * R_inclinacion^T, descompuesto en guinada, cabeceo y alabeo.
 """
 import numpy as np
+
+from .camara import _rot_x, _rot_y
 
 COMPONENTES = ("cabeceo_deg", "guinada_deg", "alabeo_deg", "lateral_m", "vertical_m", "longitudinal_m")
 GIROS = COMPONENTES[:3]
@@ -62,10 +75,13 @@ def welch(x, fs, n_seg):
 class Vibracion:
     """Vibracion de la camara; .en(t) entrega cada componente en grados o metros."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, inclinacion_deg=0.0):
         self.modo = cfg["modo"]
         df = cfg["df_hz"]
-        m = cfg.get(self.modo, {"f_min_hz": 0.5, "f_max_hz": 1.0})     # "ninguna" no tiene bloque
+        self.inclinacion_deg = inclinacion_deg                        # grados; solo la usa el modo "giro"
+        self.omega = cfg["giro"]["omega_rad_s"] if self.modo == "giro" else 0.0   # rad/s
+        m = cfg.get(self.modo, {}) if self.modo in ("vehiculo", "pared") else {}
+        m = {"f_min_hz": 0.5, "f_max_hz": 1.0, **m}                    # "ninguna" y "giro" no tienen espectro
         self.f_min, self.f_max = m["f_min_hz"], m["f_max_hz"]
         self.f = (np.arange(int(round(self.f_max / df))) + 0.5) * df      # f_n [Hz]
         w = 2 * np.pi * self.f
@@ -101,8 +117,9 @@ class Vibracion:
 
     @property
     def activa(self):
-        """True si hay vibracion (modo distinto de "ninguna" y alguna amplitud mayor que 0)."""
-        return self.modo != "ninguna" and any(v > 0 for v in self.rms_pedido.values())
+        """True si hay vibracion: modo "giro" (aun con omega = 0, para probar el calculo por linea), o
+        modo "vehiculo" o "pared" con alguna amplitud mayor que 0."""
+        return self.modo == "giro" or (self.modo != "ninguna" and any(v > 0 for v in self.rms_pedido.values()))
 
     def rms(self, espectro, k, f_hasta=None):
         """RMS de un espectro (S_a, S_v o S_q) del componente k, en SI; opcionalmente solo bajo f_hasta."""
@@ -117,6 +134,10 @@ class Vibracion:
         (por segundo, por segundo al cuadrado); con si=True, radianes en vez de grados.
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
+        if self.modo == "giro":
+            if derivada != 0:
+                raise ValueError('el modo "giro" solo entrega la posicion (derivada 0)')
+            return self._giro(t, si)
         q = {k: np.zeros(len(t)) for k in COMPONENTES}
         w = 2 * np.pi * self.f
         for a in range(0, len(t), 1000):                  # de a 1000 instantes, para no llenar la RAM
@@ -126,3 +147,46 @@ class Vibracion:
                 q[k][a:a + 1000] = (np.cos(fase_t + self.fases[i] + derivada * np.pi / 2)
                                     @ (self.amplitudes[k] * w**derivada * escala))
         return q
+
+    def _giro(self, t, si):
+        """Paneo de angulo omega*t en torno al eje vertical de la camara, como giros del vehiculo."""
+        incl = _rot_x(self.inclinacion_deg)
+        q = {k: np.zeros(len(t)) for k in COMPONENTES}
+        for i, th in enumerate(np.degrees(self.omega * t)):
+            M = incl @ _rot_y(th) @ incl.T                    # R_vehiculo = R_incl R_y R_incl^T
+            g = angulos_vehiculo(M)                           # grados
+            for k in GIROS:
+                q[k][i] = np.radians(g[k]) if si else g[k]
+        return q
+
+
+def angulos_vehiculo(M):
+    """Guinada, cabeceo y alabeo [grados] de una matriz M = R_y(guinada) R_x(cabeceo) R_z(alabeo).
+
+    Con las convenciones de camara.py, la fila 1 de M es (cos b sin c, cos b cos c, sin b) y la
+    columna 2 es (sin a cos b, sin b, cos a cos b), con a guinada, b cabeceo y c alabeo.
+    """
+    return {"guinada_deg": np.degrees(np.arctan2(M[0, 2], M[2, 2])),
+            "cabeceo_deg": np.degrees(np.arcsin(np.clip(M[1, 2], -1.0, 1.0))),
+            "alabeo_deg": np.degrees(np.arctan2(M[1, 0], M[1, 1]))}
+
+
+class PosesPorLinea:
+    """Pose de cada linea de la imagen en los instantes t0 + o_n (o_n fijo; t0 cambia por cuadro).
+
+    Solo para los modos con espectro ("vehiculo" y "pared"): q(t0 + o_n) = Re[E a(t0)], con
+    E_nf = exp(i 2 pi f o_n). Es la suma de Shinozuka y Deodatis reordenada: el mismo resultado que
+    Vibracion.en(t0 + o_n), salvo el redondeo, en un producto de matrices.
+    """
+
+    def __init__(self, vib, o):
+        self.vib = vib
+        self.o = np.asarray(o, dtype=float)                               # s, desfase de cada linea
+        self.E = np.exp(2j * np.pi * np.outer(self.o, vib.f))             # (lineas, frecuencias)
+        self.A = np.array([vib.amplitudes[k] * vib.escala[k] for k in COMPONENTES])   # (6, frecuencias)
+
+    def en(self, t0):
+        """Cada componente (grados o m) en cada linea, en los instantes t0 + o_n."""
+        a = self.A * np.exp(1j * (2 * np.pi * self.vib.f * t0 + self.vib.fases))      # (6, frecuencias)
+        q = (self.E @ a.T).real                                                       # (lineas, 6)
+        return {k: q[:, i] for i, k in enumerate(COMPONENTES)}

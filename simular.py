@@ -31,8 +31,9 @@ from configuracion import CONFIG
 from tunelocc import (Tunel, Luminaria, Camara, Vibracion, imagen_luminancia, centro_en_imagen,
                       senal, sensor, paralelo, desenfoque)
 from tunelocc.camara import punto_visible_mas_cercano, puntos_vistos
-from tunelocc.vibracion import COMPONENTES, GIROS, welch
-from tunelocc.figuras import figura_cuadro, figura_movimiento, figura_espectro, figura_lectura
+from tunelocc.vibracion import COMPONENTES, GIROS, welch, PosesPorLinea
+from tunelocc import gelatina
+from tunelocc.figuras import figura_cuadro, figura_movimiento, figura_espectro, figura_lectura, figura_gelatina
 from tunelocc.lectura import Lectura, aplicar_perfil, zonas, perfil_por_linea, medir_franjas, ajustar_seno
 
 inicio = time.time()
@@ -59,7 +60,8 @@ tunel = Tunel(**c["tunel"])
 lum = Luminaria(**c["luminaria"])
 cam = Camara(**c["camara"])
 filas = c["computo"]["filas_por_bloque"]
-L, en_lum = imagen_luminancia(cam, tunel, lum, l_ambiente=c["simulacion"]["l_ambiente"], filas_por_bloque=filas)
+L, en_lum = imagen_luminancia(cam, tunel, lum, l_ambiente=c["simulacion"]["l_ambiente"], filas_por_bloque=filas,
+                              marca=c["marca"])
 s = partial(getattr(senal, c["senal"]["tipo"]), **c["senal"]["parametros"])
 print(f"Escena lista: {cam.ancho_px}x{cam.alto_px} px, {int(en_lum.sum())} px ven la luminaria")
 
@@ -79,13 +81,14 @@ np.savetxt(carpeta / "tiempos_cuadros.csv",
            header="cuadro,t_s,intervalo_ms,factor", comments="")
 
 # 4. vibracion: espectro pedido y una muestra fina para comprobarlo (Welch)
-vib = Vibracion(vcfg)
-if 1 / vcfg["df_hz"] < c["simulacion"]["duracion_s"]:
+vib = Vibracion(vcfg, cam.inclinacion_deg)
+con_espectro = vib.activa and vib.modo in ("vehiculo", "pared")   # "giro" no tiene espectro ni azar
+if con_espectro and 1 / vcfg["df_hz"] < c["simulacion"]["duracion_s"]:
     print("Aviso: 1/df_hz es menor que la duracion; la vibracion se repite dentro del video")
 if vib.modo == "vehiculo" and vcfg["vehiculo"]["f2_hz"] > vib.f_max:
     print("Aviso: f2_hz esta fuera de la banda; el segundo pico no se simula")
 espectro_medido = welch_info = None
-if vib.activa:
+if con_espectro:
     fs_fino = 2.5 * vib.f_max                              # Hz, sobre el doble de la frecuencia mas alta
     t_fino = np.arange(0, c["simulacion"]["duracion_s"], 1 / fs_fino)
     fino = {d: vib.en(t_fino, d, si=True) for d in (0, 1, 2)}   # posicion, velocidad y aceleracion, en SI
@@ -102,48 +105,81 @@ if vib.activa:
 # 5. desenfoque: subinstantes de cada cuadro (camara y promedio de s(t) en cada subintervalo)
 n = len(t_cuadros)
 centro_lum = np.array([0.0, tunel.alto, lum.z])           # centro de la cara de la luminaria [m]
+lineal = lec.modo != "global"                             # rodante o global_reset: una pose por linea
+ini_s, dur_s = lec.ventanas(sen["t_exp"])                 # inicio y duracion de cada linea del sensor (lineas, m)
+uv_lum = centro_en_imagen(en_lum)                         # centro de la luminaria en reposo [px]
+j_lum = (int(uv_lum[1] if lec.orientacion == "filas" else uv_lum[0]) if np.isfinite(uv_lum[0])
+         else lec.n_img // 2)                             # linea de la imagen en que esta la luminaria
+v_max = 0.0                                               # px/s, velocidad maxima de los puntos de control
 if vib.activa:
     # puntos de control: la luminaria, lo que se ve en las 4 esquinas y el punto visible mas cercano
     esquinas = [(0, 0), (0, cam.ancho_px - 1), (cam.alto_px - 1, 0), (cam.alto_px - 1, cam.ancho_px - 1)]
     px_cerca, p_cerca, z_cerca = punto_visible_mas_cercano(cam, tunel, filas)
     puntos = np.vstack([centro_lum, puntos_vistos(cam, tunel, esquinas), p_cerca])
-    cota, recorrido = desenfoque.movimiento_en_exposicion(cam, vib, t_cuadros, sen["t_exp"], puntos,
-                                                           dcfg["n_referencia"])
-    n_sub = desenfoque.n_por_cuadro(cota.max(axis=1), dcfg) if lec.modo == "global" else np.ones(n, dtype=int)
+    if lineal:
+        # N por linea: velocidad maxima en la ventana de captura por la exposicion mas larga de una linea
+        n_sub, cota, v_max = desenfoque.n_por_cuadro_lineas(cam, vib, t_cuadros, ini_s, dur_s, puntos,
+                                                            dcfg["n_referencia"], dcfg)
+        # recorrido de la luminaria durante la exposicion de sus propias lineas
+        _, recorrido = desenfoque.movimiento_en_exposicion(cam, vib, t_cuadros + ini_s[j_lum].mean(),
+                                                           dur_s[j_lum].mean(), puntos, dcfg["n_referencia"])
+    else:
+        cota, recorrido = desenfoque.movimiento_en_exposicion(cam, vib, t_cuadros, sen["t_exp"], puntos,
+                                                               dcfg["n_referencia"])
+        n_sub = desenfoque.n_por_cuadro(cota.max(axis=1), dcfg)
 else:
     n_sub = np.ones(n, dtype=int)
-if lec.modo == "global":
+if not lineal:
     sub = [desenfoque.subinstantes(t_cuadros[k], sen["t_exp"], n_sub[k], s) for k in range(n)]
+    camaras_sub = desenfoque.camaras_en(cam, vib, np.concatenate([tau for tau, _ in sub]))
+    inicio_k = np.concatenate([[0], np.cumsum(n_sub)])    # donde empiezan las camaras de cada cuadro
+    tareas = [(camaras_sub[inicio_k[k]:inicio_k[k + 1]], sub[k][1]) for k in range(n)]
 else:
-    # rodante y global_reset: una pose por cuadro (centro de la ventana de captura) y luz por linea
-    t_centro = lec.centro_captura(sen["t_exp"])
-    sub = [(np.array([t_cuadros[k] + t_centro]), [lec.forma(F_lineas[k])]) for k in range(n)]
-camaras_sub = desenfoque.camaras_en(cam, vib, np.concatenate([tau for tau, _ in sub]))
-inicio_k = np.concatenate([[0], np.cumsum(n_sub)])        # donde empiezan las camaras de cada cuadro
-tareas = [(camaras_sub[inicio_k[k]:inicio_k[k + 1]], sub[k][1]) for k in range(n)]
+    tareas = [(t_cuadros[k], n_sub[k]) for k in range(n)]  # cada proceso calcula las poses de sus lineas
 
 # 6. video cuadro a cuadro (se escribe de a uno para no llenar la memoria)
 n_proc, nucleos, ram = paralelo.cantidad_de_procesos(c["computo"], cam.ancho_px * cam.alto_px, n)
 k_max, k_min = int(np.argmax(factores)), int(np.argmin(factores))
 guardar = {k_max, k_min}                                  # cuadros que se guardan para figuras y pruebas
-k_f = 0                                                   # cuadro en que se miden las franjas
-if lec.modo != "global":
+k_f = 0                                                   # cuadro en que se miden las franjas y la gelatina
+if lineal:
     guardar.add(k_f)
+marca = c["marca"]
+prueba_gelatina = (vib.modo == "giro" and marca["activa"] and lineal and lec.orientacion == "filas")
+fasores = dif_fasores = None
 if vib.activa:
     # la camara se mueve: escena completa en cada subinstante, repartida entre procesos
-    pool = paralelo.abrir(n_proc, tunel, lum, c["simulacion"]["l_ambiente"], sen, cam.direcciones_camara(), filas)
-    if lec.modo == "global":
-        k_conv = int(np.argmax(cota.max(axis=1)))         # mas movimiento de los puntos de control
-        k_rec = int(np.argmax(recorrido[:, 0]))           # mas recorrido de la luminaria
-        guardar |= {k_conv, k_rec}
-
+    k_conv = int(np.argmax(cota.max(axis=1)))             # mas movimiento de los puntos de control
+    k_rec = int(np.argmax(recorrido[:, 0]))               # mas recorrido de la luminaria
+    guardar |= {k_conv, k_rec}
+    lineas = None
+    if lineal:
+        if vib.modo in ("vehiculo", "pared") and np.ptp(dur_s) == 0:
+            # todas las lineas duran lo mismo: pose de cada linea con fasores (exacto, un producto de matrices)
+            fasores = PosesPorLinea(vib, ini_s.mean(axis=1))
+            t_prueba = t_cuadros[0] + 0.5 * dur_s[0, 0]
+            q_f, q_d = fasores.en(t_prueba), vib.en(t_prueba + fasores.o)
+            dif_fasores = max(float(np.abs(q_f[k] - q_d[k]).max()) for k in COMPONENTES)
+        lineas = dict(cam=cam, vib=vib, fasores=fasores, ini=ini_s, dur=dur_s, dur0=float(dur_s[0, 0]), s=s,
+                      orientacion=lec.orientacion)
+    pool = paralelo.abrir(n_proc, tunel, lum, c["simulacion"]["l_ambiente"], sen, cam.direcciones_camara(), filas,
+                          marca, lineas)
+    if not lineal:
         def tarea_con(k, N):
             tau, pesos = desenfoque.subinstantes(t_cuadros[k], sen["t_exp"], N, s)
             return desenfoque.camaras_en(cam, vib, tau), pesos
 
         referencia = pool.apply_async(paralelo.cuadro, (tarea_con(k_conv, dcfg["n_referencia"]),))
         sin_desenfoque = pool.apply_async(paralelo.cuadro, (tarea_con(k_rec, 1),))
-    resultados = pool.imap(paralelo.cuadro, tareas)
+        resultados = pool.imap(paralelo.cuadro, tareas)
+    else:
+        referencia = pool.apply_async(paralelo.cuadro_lineas, ((t_cuadros[k_conv], dcfg["n_referencia"]),))
+        sin_desenfoque = pool.apply_async(paralelo.cuadro_lineas, ((t_cuadros[k_rec], 1),))
+        # el mismo cuadro k_f con s = 1 (referencia de las franjas) y, en la prueba de gelatina, sin la marca
+        sin_senal = pool.apply_async(paralelo.cuadro_lineas, ((t_cuadros[k_f], n_sub[k_f], {"senal": False}),))
+        if prueba_gelatina:
+            sin_marca = pool.apply_async(paralelo.cuadro_lineas, ((t_cuadros[k_f], n_sub[k_f], {"marca": False}),))
+        resultados = pool.imap(paralelo.cuadro_lineas, tareas)
     print(f"Vibracion activa: {n_proc} procesos ({nucleos} nucleos, {ram / 2**30:.1f} GiB de RAM disponible); "
           f"{int(n_sub.sum())} escenas ({n_sub.mean():.1f} por cuadro)")
 else:
@@ -168,22 +204,35 @@ for k, (foto, centro, n_lum) in enumerate(resultados):
         print(f"  {k + 1}/{n} cuadros")
 escritor.close()
 if vib.activa:
-    if lec.modo == "global":
-        foto_ref, foto_sin = referencia.get()[0], sin_desenfoque.get()[0]
+    foto_ref, foto_sin = referencia.get()[0], sin_desenfoque.get()[0]
+    if lineal:
+        ref_f = sin_senal.get()[0]
+        foto_sin_marca = sin_marca.get()[0] if prueba_gelatina else None
     pool.close()
     pool.join()
 
 # 7. movimiento de la luminaria en la imagen, respecto de la camara en reposo
-#    (con desenfoque: promedio de los subinstantes de cada cuadro)
+#    (con desenfoque: promedio de los subinstantes de cada cuadro; en lectura por lineas, con la pose
+#    de la linea en que esta la luminaria)
 uv0 = np.array(cam.proyectar(centro_lum))
-d_proy = np.array([np.mean([cm.proyectar(centro_lum) for cm in cams], axis=0) for cams, _ in tareas]) - uv0
+if not lineal:
+    d_proy = np.array([np.mean([cm.proyectar(centro_lum) for cm in cams], axis=0) for cams, _ in tareas]) - uv0
+elif vib.activa:
+    def proyeccion_lum(k):
+        N = n_sub[k]
+        tau = t_cuadros[k] + (ini_s[j_lum][None, :] + (np.arange(N)[:, None] + 0.5) * dur_s[j_lum][None, :] / N).mean(axis=1)
+        return np.mean([cm.proyectar(centro_lum) for cm in desenfoque.camaras_en(cam, vib, tau)], axis=0)
+
+    d_proy = np.array([proyeccion_lum(k) for k in range(n)]) - uv0
+else:
+    d_proy = np.zeros((n, 2))                    # camara en reposo
 d_med = centros - centro_en_imagen(en_lum)
 validos = np.isfinite(d_med).all(axis=1)         # cuadros en que la luminaria se ve
 dif_max = np.abs(d_proy[validos] - d_med[validos]).max() if validos.any() else np.nan
 
 # 8. pruebas del desenfoque: convergencia y estela de la luminaria
 recortes = None
-if vib.activa and lec.modo == "global":
+if vib.activa:
     dif = np.abs(fotos[k_conv].astype(int) - foto_ref.astype(int))
     uc, vc = d_proy[k_rec] + uv0                          # centro de la luminaria en el cuadro k_rec [px]
     mitad = int(np.ceil(recorrido[k_rec, 0] / 2 + 24))
@@ -211,22 +260,44 @@ es_rizado = c["senal"]["tipo"] == "rizado"
 contraste_teo = c["senal"]["parametros"]["r"] * abs(np.sinc(f_senal * sen["t_exp"])) if es_rizado else None
 lineas_con_lum = np.nonzero((en_lum if lec.orientacion == "filas" else en_lum.T).any(axis=1))[0]
 zona_lum = (int(lineas_con_lum.min()), int(lineas_con_lum.max())) if len(lineas_con_lum) else (0, 0)
-perfil = medicion = ref_f = None
-if lec.modo != "global":
-    # referencia: el mismo cuadro con s = 1 (misma pose y misma exposicion de cada linea)
-    L_f = (imagen_luminancia(camaras_sub[inicio_k[k_f]], tunel, lum, l_ambiente=c["simulacion"]["l_ambiente"],
-                             filas_por_bloque=filas)[0] if vib.activa else L)
-    ref_f = sensor.foto(L_f, lec.forma(lec.duracion_relativa(sen["t_exp"])), sen["t_exp"], sen["ganancia"], sen["gamma"])
+perfil = medicion = None
+if not lineal:
+    ref_f = None
+elif not vib.activa:
+    # referencia: el mismo cuadro con s = 1 (misma exposicion de cada linea)
+    ref_f = sensor.foto(L, lec.forma(lec.duracion_relativa(sen["t_exp"])), sen["t_exp"], sen["ganancia"], sen["gamma"])
+if lineal:
     perfil, _ = perfil_por_linea(fotos[k_f], ref_f, lec.orientacion, sen["gamma"], dn_min=lcfg["dn_min_perfil"])
     if lec.modo == "rodante" and f_senal:
         medicion = ajustar_seno(perfil) if es_rizado else medir_franjas(perfil)
+
+# 8c. efecto gelatina (prueba con giro constante y marca): corrimiento de la marca en el cuadro k_f, medido
+#     en la imagen y exacto (proyeccion pinhole, sin trazado de rayos)
+gel = None
+if prueba_gelatina:
+    # camara en reposo, con la misma luz por linea que el cuadro k_f, con y sin marca
+    L_sin_marca, _ = imagen_luminancia(cam, tunel, lum, l_ambiente=c["simulacion"]["l_ambiente"],
+                                       filas_por_bloque=filas)
+    ref_m = sensor.foto(L, lec.forma(F_lineas[k_f]), sen["t_exp"], sen["ganancia"], sen["gamma"])
+    ref_sm = sensor.foto(L_sin_marca, lec.forma(F_lineas[k_f]), sen["t_exp"], sen["ganancia"], sen["gamma"])
+    N_g = int(n_sub[k_f])
+    sub_g = [desenfoque.subinstante_por_linea(ini_s, dur_s, t_cuadros[k_f], N_g, j, s, sen["t_exp"]) for j in range(N_g)]
+    T_g = np.column_stack([tau for tau, _ in sub_g])     # instantes (filas, N)
+    P_g = np.column_stack([p for _, p in sub_g])         # pesos (filas, N)
+    gel = gelatina.medir(fotos[k_f], foto_sin_marca, ref_m, ref_sm, sen["gamma"], cam, tunel, marca, T_g, P_g,
+                         vib.omega, lec.t_linea_imagen)
+    if gel is not None:
+        gel.update(N=N_g, pasa=gelatina.pasa(gel, marca["tolerancia_pendiente"], marca["rms_max_px"]),
+                   recorte_rep=ref_m, recorte_cuadro=fotos[k_f])
 
 # 9. figuras y copia de los parametros
 figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen,
               carpeta / "como_se_genera_un_cuadro.png", fotos, vib.activa)
 figura_movimiento(t_cuadros, d_proy, d_med, carpeta / "movimiento_luminaria.png", recortes)
-if vib.activa:
+if con_espectro:
     figura_espectro(vib, espectro_medido, carpeta / "espectro_vibracion.png", welch_info=welch_info)
+if gel is not None:
+    figura_gelatina(gel, vib.omega, marca, carpeta / "gelatina.png")
 figura_lectura(lec, t_cuadros, sen["t_exp"], s, fotos[k_f] if lec.modo != "global" else fotos[k_max], perfil,
                medicion, ancho_teo, rampa_teo if rampa_aplica else None, lcfg["perfil"], zona_lum,
                carpeta / "lectura_sensor.png", ref=ref_f, contraste_teo=contraste_teo)
@@ -243,7 +314,13 @@ duracion_calc = time.time() - inicio
 rms = lambda x: float(np.sqrt(np.mean(x ** 2)))
 NOMBRES = {"cabeceo_deg": "cabeceo", "guinada_deg": "guiñada", "alabeo_deg": "alabeo",
            "lateral_m": "lateral (x)", "vertical_m": "vertical (y)", "longitudinal_m": "longitudinal (z)"}
-if vib.activa:
+texto_mov = f"""Movimiento del centro de la luminaria en la imagen (respecto de la cámara en reposo; en cada cuadro,
+promedio de sus subinstantes{'' if lec.modo == 'global' else ', con la pose de la línea en que está la luminaria'}):
+- Horizontal: RMS {rms(d_proy[:, 0]):.2f} px, máximo {np.abs(d_proy[:, 0]).max():.2f} px.
+- Vertical: RMS {rms(d_proy[:, 1]):.2f} px, máximo {np.abs(d_proy[:, 1]).max():.2f} px.
+- Píxeles que ven la luminaria: entre {n_px_lum.min():.0f} y {n_px_lum.max():.0f} según el cuadro ({int(en_lum.sum())} en reposo).
+- Comprobación: diferencia máxima entre el centro proyectado y el centro medido en la imagen: {dif_max:.2f} px."""
+if con_espectro:
     def px_por_unidad(k, punto, h=1e-6):
         """Cuanto se mueve un punto en la imagen [px] por cada rad (giros) o m (desplazamientos) de k."""
         if k in GIROS:
@@ -327,19 +404,22 @@ Con los seis ejes juntos (independientes, se suman en cuadratura):
 - Estela de la luminaria dentro de la exposición: esperada {estela_esperada:.3g} px; medida (recorrido en la imagen, RMS de los
   {n} cuadros) {rms(recorrido[:, 0]):.3g} px.{nota_estela}
 
-Movimiento del centro de la luminaria en la imagen (respecto de la cámara en reposo; en cada cuadro,
-promedio de sus subinstantes):
-- Horizontal: RMS {rms(d_proy[:, 0]):.2f} px, máximo {np.abs(d_proy[:, 0]).max():.2f} px.
-- Vertical: RMS {rms(d_proy[:, 1]):.2f} px, máximo {np.abs(d_proy[:, 1]).max():.2f} px.
-- Píxeles que ven la luminaria: entre {n_px_lum.min():.0f} y {n_px_lum.max():.0f} según el cuadro ({int(en_lum.sum())} en reposo).
-- Comprobación: diferencia máxima entre el centro proyectado y el centro medido en la imagen: {dif_max:.2f} px."""
-    if lec.modo == "global":
-        modo = (f"automático (paso {dcfg['paso_px']} px, máximo {dcfg['n_max']})" if dcfg["n_subinstantes"] == "auto"
-                else f"fijo ({dcfg['n_subinstantes']})")
-        al_maximo = int((n_sub >= dcfg["n_max"]).sum()) if dcfg["n_subinstantes"] == "auto" else 0
-        aviso_ref = ("\n- Aviso: la referencia tiene menos del doble de subinstantes que el cuadro probado; "
-                     "sube n_referencia." if n_sub[k_conv] > dcfg["n_referencia"] / 2 else "")
-        texto_desenfoque = f"""- Subinstantes por cuadro: {modo}; promedio {n_sub.mean():.1f}, mínimo {n_sub.min()}, máximo {n_sub.max()}; {int(n_sub.sum())} escenas en total.
+{texto_mov}"""
+elif vib.activa:                                  # modo "giro"
+    dur_video = c["simulacion"]["duracion_s"]
+    texto_vibracion = f"""- Modo "giro" (prueba de verificación, sin azar): paneo con velocidad angular constante ω = {vib.omega:g} rad/s
+  ({np.degrees(vib.omega):.1f}°/s) en torno al eje vertical de la cámara; en {dur_video:g} s gira {np.degrees(vib.omega * dur_video):.1f}°.
+- Se expresa como giros del vehículo, R_vehículo = R_incl·R_y(ω·t)·R_inclᵀ, descompuesta en guiñada, cabeceo y alabeo.
+- No tiene espectro: no se calcula la tabla de ejes ni el espectro con Welch.
+
+{texto_mov}"""
+if vib.activa:
+    modo = (f"automático (paso {dcfg['paso_px']} px, máximo {dcfg['n_max']})" if dcfg["n_subinstantes"] == "auto"
+            else f"fijo ({dcfg['n_subinstantes']})")
+    al_maximo = int((n_sub >= dcfg["n_max"]).sum()) if dcfg["n_subinstantes"] == "auto" else 0
+    aviso_ref = ("\n- Aviso: la referencia tiene menos del doble de subinstantes que el cuadro probado; "
+                 "sube n_referencia." if n_sub[k_conv] > dcfg["n_referencia"] / 2 else "")
+    texto_desenfoque = f"""- Subinstantes por cuadro: {modo}; promedio {n_sub.mean():.1f}, mínimo {n_sub.min()}, máximo {n_sub.max()}; {int(n_sub.sum())} escenas en total.
 - Cuadros que llegaron al máximo de subinstantes (en ellos el paso supera {dcfg['paso_px']} px): {al_maximo}.
 - Puntos de control: centro de la luminaria; lo que se ve en las 4 esquinas de la imagen; y el punto visible
   más cercano en profundidad, en el píxel (fila {px_cerca[0]}, col {px_cerca[1]}), a Z = {z_cerca:.2f} m sobre el eje óptico.
@@ -353,9 +433,13 @@ promedio de sus subinstantes):
   píxeles distintos: {int((dif > 0).sum())}, de ellos con más de 2 DN: {int((dif > 2).sum())}.
   (En los extremos de la estela el resultado es todo o nada: la luminaria está muy por sobre la saturación y
   un píxel que toca un instante satura. Al subir N baja la cantidad de esos píxeles, no el tamaño del error.){aviso_ref}"""
-    else:
-        texto_desenfoque = (f"No se aplica en modo {lec.modo}: todas las líneas usan la pose del cuadro (centro de "
-                            "la ventana de captura), sin subinstantes. El desenfoque por línea va en el paso 3b.")
+    if lineal:
+        texto_desenfoque = (f"""- Lectura por líneas ({lec.modo}): cada línea tiene sus propios N subinstantes, dentro de su propia
+  ventana de exposición, con la pose de cada uno. N es el mismo en todas las líneas del cuadro y se elige con la
+  velocidad máxima de los puntos de control en toda la ventana de captura ({((ini_s + dur_s).max() - ini_s.min()) * 1e3:.3f} ms)
+  por la exposición más larga de una línea ({dur_s.max() * 1e3:.3f} ms). La estela de la luminaria se mide en la
+  exposición de su propia línea.
+""" + texto_desenfoque)
 else:
     texto_vibracion = 'Apagada (modo "ninguna" o todas las amplitudes en 0): la escena se calcula una sola vez.'
     texto_desenfoque = "Sin vibración no hay movimiento dentro de la exposición."
@@ -401,9 +485,14 @@ elif vib.modo == "pared":
    - v_RMS = {m['rms_velocidad_m_s'] * 1e3:g} mm/s en cada eje de traslación: ESTIMACIÓN (cota alta, sin fuente directa).
    - Giros de la roca: ω = v/c con c = {m['velocidad_onda_m_s']:g} m/s (onda plana en roca dura): ESTIMACIÓN.
    - Banda {m['f_min_hz']} a {m['f_max_hz']} Hz: ESTIMACIÓN."""
+elif vib.modo == "giro":
+    modelo_vibracion = f"""8. Vibración de la cámara, modo "giro" (prueba de verificación, sin azar): paneo con velocidad angular
+   constante ω = {vib.omega:g} rad/s en torno al eje vertical de la cámara, R(t) = R_incl·R_y(ω·t). Es un caso con solución
+   exacta conocida (método de soluciones exactas; Oberkampf y Roy 2010): el campo de movimiento de una rotación tiene
+   forma cerrada (Longuet-Higgins y Prazdny 1980). Ver Efecto gelatina."""
 else:
     modelo_vibracion = '8. Vibración de la cámara: apagada (modo "ninguna").'
-if vib.activa:
+if con_espectro:
     modelo_vibracion += """
    Referencias de la vibración:
    - Boileau, P.-É., Boutin, J., Eger, T. y Smets, M. (2006). Vibration spectral class characterization of long haul
@@ -428,7 +517,8 @@ if vib.activa:
    - Harris, F. J. (1978). On the use of windows for harmonic analysis with the discrete Fourier transform.
      Proceedings of the IEEE 66(1):51-83. https://doi.org/10.1109/PROC.1978.10837"""
 archivos = ("video.mp4, tiempos_cuadros.csv, como_se_genera_un_cuadro.png, movimiento_luminaria.png, "
-            + ("espectro_vibracion.png, " if vib.activa else "") + "lectura_sensor.png, parametros_usados.json, informe.md")
+            + ("espectro_vibracion.png, " if con_espectro else "") + "lectura_sensor.png, "
+            + ("gelatina.png, " if gel is not None else "") + "parametros_usados.json, informe.md")
 
 # textos de la lectura del sensor
 unidad = "filas" if lec.orientacion == "filas" else "columnas"
@@ -440,9 +530,21 @@ texto_exp = (f"{exp_lineas.min() * 1e3:.3f} ms en todas las líneas" if np.ptp(e
              f"de {exp_lineas.min() * 1e3:.3f} ms (primera línea leída) a {exp_lineas.max() * 1e3:.3f} ms (última)")
 if lec.modo == "global":
     texto_pose = "la de los subinstantes de cada cuadro (ver Desenfoque por movimiento)"
+elif not vib.activa:
+    texto_pose = "en reposo"
 else:
-    texto_pose = (f"una por cuadro, la del centro de la ventana de captura ({lec.centro_captura(sen['t_exp']) * 1e3:.3f} ms "
-                  "después del inicio del cuadro), igual para todas las líneas")
+    texto_pose = ("una por línea de la imagen y por subinstante, en el punto medio de su parte de la ventana de "
+                  "exposición de esa línea (ver Desenfoque por movimiento)")
+    if fasores is not None:
+        texto_pose += (f".\n  Calculada con fasores (la suma de cosenos reordenada, un producto de matrices); diferencia "
+                       f"máxima con la suma directa en el cuadro 0: {dif_fasores:.1e} (grados o m)")
+    elif vib.modo in ("vehiculo", "pared"):
+        texto_pose += ".\n  Las líneas tienen exposiciones de distinto largo: la pose se calcula con la suma directa (más lento)"
+    if lec.m > 1:
+        dt_m = float(np.ptp(ini_s, axis=1).max())         # s, dispersion de los inicios de las m lineas del sensor
+        texto_pose += (f".\n  Con m = {lec.m}, la pose de una línea de la imagen es la del promedio de los instantes de sus m "
+                       f"líneas del sensor; cota del error: v_max·Δt_m = {v_max:.0f} px/s · {dt_m * 1e6:.2f} µs = "
+                       f"{v_max * dt_m:.3f} px (Δt_m: dispersión de los inicios de las m líneas, ≤ m·t_fila/g)")
 texto_lectura = f"""- Perfil: {lcfg['perfil']}; {confianza}.
 - Modo {lec.modo}; lectura por {lec.orientacion}, sentido {lec.sentido}; {lec.g} línea(s) del sensor leída(s) a la vez;
   {lec.m} línea(s) del sensor por línea de la imagen; {lec.antes} línea(s) extra antes y {lec.despues} después de la imagen.
@@ -516,6 +618,51 @@ modelo_obturador = ("5. Obturador global: todos los píxeles se exponen a la vez
                     if lec.modo == "global" else
                     f"5. Obturador {lec.modo}: cada línea acumula luz durante su propia ventana de exposición (ver 10).")
 
+if gel is not None:
+    lado = "derecha" if marca["pared"] == "derecha" else "izquierda"
+    dif_p = 100 * (gel["p_med"] / gel["p_exa"] - 1) if gel["p_exa"] else 0.0
+    texto_gelatina = f"""Prueba de verificación con solución exacta (Oberkampf y Roy 2010): paneo de ω = {vib.omega:g} rad/s y marca vertical en
+la pared {lado} a z = {marca['z_m']:g} m ({marca['ancho_m'] * 100:g} cm de ancho, ρ = {marca['rho']:g}); cuadro {k_f}, con N = {gel['N']} subinstantes por línea.
+- Medido en la imagen: centro de la marca en cada fila (centroide de cuánto oscurece la fila; luz lineal del cuadro
+  dividida por la del mismo cuadro sin marca), en el cuadro y con la cámara en reposo. Corrimiento Δu en {gel['n']} filas
+  (se descartan las filas sin marca, las de menos de 0.2 m del piso o del techo y las con la pared saturada junto a la marca).
+- Solución exacta, escrita aparte del trazado de rayos: proyección pinhole de los dos bordes de la marca con
+  R(t) = R_incl·R_y(ω·t) en el instante de cada fila y subinstante; el centro es el de los píxeles cuyo centro queda
+  entre los bordes (el simulador lanza un rayo por el centro de cada píxel).
+- Pendiente medida {gel['p_med']:.6f} px/fila; exacta {gel['p_exa']:.6f} px/fila; diferencia {dif_p:+.2f} % (tolerancia
+  {100 * marca['tolerancia_pendiente']:g} %). Negativa con ω positiva: la cámara gira a la derecha y la escena se corre a la izquierda.
+- Error RMS entre el corrimiento medido y el exacto: {gel['rms']:.3f} px (máximo {marca['rms_max_px']:g} px).
+- Filas descartadas porque la pared satura junto a la marca: {gel['saturadas']}. Con menos ganancia hay más filas útiles
+  (`pruebas/gelatina.py` usa una ganancia menor).
+- Resultado: {'pasa' if gel['pasa'] else 'NO PASA'}.
+- Para interpretar: (f + x²/f)·ω·t_línea = {gel['p_formula']:.6f} px/fila, con x = {gel['x_medio']:.0f} px (distancia media de la
+  marca al centro de la imagen); en el centro, f·ω·t_línea = {gel['p_simple']:.6f} px/fila. Entre la primera y la última fila
+  medidas (filas {gel['filas'][0]:.0f} a {gel['filas'][-1]:.0f}), la marca se inclina {abs(gel['p_exa']) * (gel['filas'][-1] - gel['filas'][0]):.1f} px. La componente vertical del giro, |v'| = ω·x·y/f, mueve la marca hasta
+  {gel['dv_max']:.2f} px a lo largo de sí misma; como la marca es casi vertical en la imagen, casi no cambia Δu, y la
+  solución exacta la incluye.
+
+![Efecto gelatina](gelatina.png)"""
+elif not vib.activa:
+    texto_gelatina = "Sin movimiento de la cámara no hay efecto gelatina."
+elif not lineal:
+    texto_gelatina = "Modo global: todas las líneas se exponen a la vez y no hay efecto gelatina."
+elif prueba_gelatina:
+    texto_gelatina = ("No se pudo medir el efecto gelatina: quedaron menos de 10 filas útiles (la marca no se ve en el "
+                      "cuadro 0, o la pared satura junto a ella; prueba con menos ganancia).")
+elif vib.modo == "giro" and not marca["activa"]:
+    texto_gelatina = ("Cada línea usa su propia pose, así que el efecto gelatina está en el video. Para medirlo, activa la "
+                      "marca (marca.activa = True en configuracion.py).")
+elif vib.modo == "giro":
+    texto_gelatina = "La medición con la marca necesita lectura por filas (orientacion = \"filas\")."
+else:
+    t_l = lec.t_lectura
+    w_gu, w_ca = vib.rms(vib.S_v, "guinada_deg"), vib.rms(vib.S_v, "cabeceo_deg")
+    texto_gelatina = f"""Cada línea usa su propia pose, así que el efecto gelatina está en el video. Se mide con la prueba de giro constante
+(vibracion.modo = "giro" y la marca activa) o con `python pruebas/gelatina.py`. Orden de magnitud con esta vibración, con la
+velocidad angular RMS del espectro y t_lectura = {t_l * 1e3:.3f} ms:
+- Guiñada, {w_gu:.3g} rad/s: las líneas verticales se inclinan f·ω·t_lectura ≈ {cam.focal_px * w_gu * t_l:.2f} px RMS de arriba a abajo.
+- Cabeceo, {w_ca:.3g} rad/s: la imagen se estira o encoge en altura f·ω·t_lectura ≈ {cam.focal_px * w_ca * t_l:.2f} px RMS."""
+
 informe = f"""# Informe de simulación tunel-occ
 
 - Fecha: {datetime.now():%Y-%m-%d %H:%M:%S}
@@ -553,6 +700,9 @@ Zonas de la imagen (cámara en reposo) y franjas:
 ## Desenfoque por movimiento
 {texto_desenfoque}
 
+## Efecto gelatina
+{texto_gelatina}
+
 ## Cómputo
 - Núcleos disponibles: {nucleos}; RAM disponible al partir: {ram / 2**30:.1f} GiB; procesos usados: {n_proc}.
 - Escena calculada por bloques de {filas} filas (mismo resultado que toda la imagen de una vez, más rápido).
@@ -587,6 +737,17 @@ Zonas de la imagen (cámara en reposo) y franjas:
    Puntos de control: el desplazamiento por rotación es casi igual en toda la imagen y crece hacia los bordes
    (esquinas); el desplazamiento por traslación es f·T/Z y es mayor en el punto visible más cercano en profundidad Z
    (para superficies planas, ese punto siempre está en el borde de la imagen); y la luminaria, que lleva la señal.
+   Por qué N crece con la velocidad: la cantidad de muestras temporales que necesita el desenfoque crece con la
+   velocidad en la imagen (Egan et al. 2009); el criterio se validó con la prueba de convergencia de 2.2b.
+   Lectura por líneas (rodante y global_reset, paso 3b): cada línea n integra en su propia ventana W_n,
+   ∫ s(t)·L0(x, y_n; pose(t)) dt ≈ (t_exp/N)·Σ_j p_n,j·L0(x, y_n; pose(τ_n,j)), con τ_n,j = t_k + ini_n + (j + ½)·dur_n/N
+   y p_n,j la luz relativa de su parte j. Es el modelo de proyección con un instante distinto por línea
+   (Meingast, Geyer y Sastry 2005); con N = 1 y la misma pose en todas las líneas se recupera el paso 3a.
+   N es el mismo en todas las líneas del cuadro: v_max es la velocidad máxima en toda la ventana de captura y
+   t_exp la exposición más larga de una línea. La convergencia se prueba igual que en 2.2b.
+   Pose de cada línea con fasores: la vibración es una suma de cosenos (representación espectral; Shinozuka y
+   Deodatis 1991), así que q(t0 + o_n) = Re[Σ_f E_nf·a_f(t0)], con E_nf = exp(i·2πf·o_n) fijo y
+   a_f(t0) = A_f·exp(i(2πf·t0 + φ_f)): la misma suma reordenada, exacta salvo el redondeo, en un producto de matrices.
 10. Lectura del sensor ({lcfg['perfil']}, modo {lec.modo}). Cada línea de lectura n (fila o columna, en el orden en que el
     sensor la lee) se expone en su propia ventana dentro del cuadro k: global [t_k, t_k + t_exp]; rodante
     [t_k + d_n, t_k + d_n + t_exp]; global_reset [t_k, t_k + t_exp + d_n], con d_n = ⌊n/g⌋·t_fila (g líneas leídas
@@ -611,9 +772,13 @@ Zonas de la imagen (cámara en reposo) y franjas:
     el período es el de menor error (ajuste de 4 parámetros por mínimos cuadrados no lineales; Händel, IEEE Trans.
     Instrum. Meas. 49(6), 2000). Solo se usan píxeles con al menos {lcfg['dn_min_perfil']} DN: redondear a 8 bits
     cambia la luz lineal de un píxel hasta γ·0.5/DN.
-    Pose: en global, la de los subinstantes (ver 9); en rodante y global_reset, una sola pose por cuadro, la del
-    centro de la ventana de captura (desde el primer inicio de exposición hasta el último fin): si la pose cambia
-    en forma aproximadamente lineal dentro del cuadro, el centro hace mínimo el error máximo de usar una sola pose.
+    Pose: en global, la de los subinstantes (ver 9); en rodante y global_reset, una por línea y por subinstante (ver
+    9): si la cámara gira mientras se leen las líneas, una línea recta de la escena se inclina u ondula en la
+    imagen (efecto gelatina). Para un paneo de velocidad ω, el campo de movimiento de una rotación (Longuet-Higgins
+    y Prazdny 1980) da |u'| = (f + x²/f)·ω y |v'| = (x·y/f)·ω (x, y en px desde el centro); como la línea n se lee
+    n·t_línea después, cada línea queda corrida (f + x²/f)·ω·t_línea respecto de la anterior, f·ω·t_línea en el
+    centro de la imagen. Con m > 1, la pose de una línea de la imagen es la del promedio de los instantes de sus
+    m líneas del sensor.
     Referencias:
     - Basler, Electronic Shutter Types: https://docs.baslerweb.com/electronic-shutter-types
     - FLIR, Sensor Shutter Type: https://softwareservices.flir.com/BFS-U3-23S6/latest/40-Installation/Readout.htm
@@ -627,6 +792,21 @@ Zonas de la imagen (cámara en reposo) y franjas:
       https://lists.libcamera.org/pipermail/libcamera-devel/2023-July/038615.html
     - IEEE Std 1057, Digitizing Waveform Recorders (ajuste de sinusoide de 3 y 4 parámetros); Händel, P. (2000).
       Properties of the IEEE-STD-1057 four-parameter sine wave fit algorithm. IEEE Trans. Instrum. Meas. 49(6), 1189-1193.
+    Referencias del obturador rodante con movimiento (paso 3b):
+    - Meingast, M., Geyer, C. y Sastry, S. (2005). Geometric models of rolling-shutter cameras. arXiv:cs/0503076.
+      https://arxiv.org/abs/cs/0503076
+    - Longuet-Higgins, H. C. y Prazdny, K. (1980). The interpretation of a moving retinal image. Proc. R. Soc. Lond. B
+      208:385-397. https://doi.org/10.1098/rspb.1980.0057
+    - Shinozuka, M. y Deodatis, G. (1991). Simulation of stochastic processes by spectral representation. Applied
+      Mechanics Reviews 44(4):191-204. https://doi.org/10.1115/1.3119501
+    - Egan, K., Tseng, Y.-T., Holzschuch, N., Durand, F. y Ramamoorthi, R. (2009). Frequency analysis and sheared
+      reconstruction for rendering motion blur. ACM Transactions on Graphics 28(3). https://doi.org/10.1145/1531326.1531399
+    - Oberkampf, W. L. y Roy, C. J. (2010). Verification and Validation in Scientific Computing. Cambridge University
+      Press. https://doi.org/10.1017/CBO9780511760396
+    - Oth, L., Furgale, P., Kneip, L. y Siegwart, R. (2013). Rolling shutter camera calibration. CVPR 2013.
+      https://doi.org/10.1109/CVPR.2013.179
+    - Karpenko, A., Jacobs, D., Baek, J. y Levoy, M. (2011). Digital video stabilization and rolling shutter correction
+      using gyroscopes. Stanford CSTR 2011-03.
 {modelo_senal}
 
 ## Limitaciones de esta versión
@@ -649,12 +829,18 @@ incluye tronaduras ni eventos sísmicos (transitorios), y la velocidad y la band
 Nada de esto se midió en El Teniente.
 En los extremos de la estela de una luminaria saturada, el valor de un píxel depende de si algún subinstante lo
 alcanza; ahí el error es de hasta 255 DN en unos pocos píxeles (ver convergencia).
-Lectura del sensor: en rodante y global_reset se usa una sola pose por cuadro, así que se pierde el desenfoque por
-movimiento; el paso 3b dará pose y subinstantes por línea. El promedio de s(t) en cada ventana usa 200 muestras: con
+Lectura del sensor: con m > 1, la pose de una línea de la imagen es la del promedio de sus m líneas del sensor (la cota
+del error está en Lectura del sensor). En global_reset las exposiciones de las líneas tienen distinto largo y la pose
+se calcula con la suma directa, más lenta que los fasores. N es el mismo en todas las líneas del cuadro (el de la
+línea que más lo necesita). El promedio de s(t) en cada ventana usa 200 muestras: con
 exposición larga y señal rápida habría aliasing. Antes del paso de datos se cambiará por la integral exacta, que
 tiene forma cerrada para señales por tramos (OOK, Manchester) y para el rizado senoidal. El binning y el escalado
 se modelan como el promedio de las m líneas del sensor; no hay HDR intercalado, lectura con saltos de línea ni ruido
 de lectura. Los valores de los perfiles son típicos, no medidos en la cámara de la tesis.
+Distorsión del lente: el modelo es pinhole; en una cámara real la distorsión radial también curva las líneas rectas,
+y se suma a la inclinación del efecto gelatina.
+Estabilización electrónica: muchos celulares corrigen el efecto gelatina con el giroscopio (Karpenko et al. 2011);
+el perfil celular representa el sensor sin esa corrección, y hay que tenerlo en cuenta al comparar con videos reales.
 Rizado: es una sinusoide pura (un driver real tiene armónicos y su forma depende del condensador y de la carga) y
 r no se midió. Las franjas se miden en un solo cuadro y solo con píxeles de al menos {lcfg['dn_min_perfil']} DN; sin ruido
 del sensor, el redondeo a 8 bits no se promedia en zonas uniformes y deja un error de hasta unos 3 % en el ancho

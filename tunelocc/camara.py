@@ -11,6 +11,13 @@ inclina en el vehiculo y despues el vehiculo gira (vibracion):
     R_vehiculo = R_y(guinada) * R_x(cabeceo) * R_z(alabeo)
 (orden guinada, cabeceo, alabeo, como en vehiculos, ISO 8855; para angulos
 pequenos el orden casi no importa).
+
+Obturador rodante (paso 3b): cada linea de lectura tiene su propia pose, porque se
+expone en otro instante (Meingast, Geyer y Sastry, 2005). imagen_luminancia_lineas
+calcula la escena con una matriz de rotacion y una posicion por linea.
+
+Marca vertical (opcional): una franja pintada en una pared, de piso a techo, para
+medir el efecto gelatina (una linea vertical de la escena se inclina en la imagen).
 """
 from dataclasses import dataclass
 import numpy as np
@@ -93,15 +100,25 @@ def centro_en_imagen(mascara):
     return i.mean() + 0.5, j.mean() + 0.5
 
 
+def rotaciones(camara, guinada_deg, cabeceo_deg, alabeo_deg):
+    """Matrices R (n, 3, 3) de n poses del vehiculo, con las mismas operaciones que Camara.rotacion()."""
+    incl = _rot_x(camara.inclinacion_deg)
+    return np.array([_rot_y(a) @ _rot_x(b) @ _rot_z(g) @ incl
+                     for a, b, g in zip(guinada_deg, cabeceo_deg, alabeo_deg)])
+
+
 def _impactos(o, d, tunel):
-    """Superficie (0 piso, 1 techo, 2 der, 3 izq) y punto [m] donde cada rayo toca el tunel."""
+    """Superficie (0 piso, 1 techo, 2 der, 3 izq) y punto [m] donde cada rayo toca el tunel.
+
+    o: origen de los rayos, (3,) o una por linea con forma (lineas, 1, 3).
+    """
     inf = np.inf
     with np.errstate(divide="ignore", invalid="ignore"):
         # distancia t del rayo a cada plano (solo valores positivos sirven)
-        t_piso = np.where(d[..., 1] < 0, (0.0 - o[1]) / d[..., 1], inf)
-        t_techo = np.where(d[..., 1] > 0, (tunel.alto - o[1]) / d[..., 1], inf)
-        t_der = np.where(d[..., 0] > 0, (tunel.ancho / 2 - o[0]) / d[..., 0], inf)
-        t_izq = np.where(d[..., 0] < 0, (-tunel.ancho / 2 - o[0]) / d[..., 0], inf)
+        t_piso = np.where(d[..., 1] < 0, (0.0 - o[..., 1]) / d[..., 1], inf)
+        t_techo = np.where(d[..., 1] > 0, (tunel.alto - o[..., 1]) / d[..., 1], inf)
+        t_der = np.where(d[..., 0] > 0, (tunel.ancho / 2 - o[..., 0]) / d[..., 0], inf)
+        t_izq = np.where(d[..., 0] < 0, (-tunel.ancho / 2 - o[..., 0]) / d[..., 0], inf)
     T = np.stack([t_piso, t_techo, t_der, t_izq], axis=-1)
     cual = np.argmin(T, axis=-1)                 # 0 piso, 1 techo, 2 der, 3 izq
     t = np.min(T, axis=-1)
@@ -135,13 +152,17 @@ def puntos_vistos(camara, tunel, pixeles):
     return p
 
 
-def _luminancia_bloque(camara, tunel, lum, l_ambiente, d_cam):
-    """Luminancia [cd/m^2] de un bloque de pixeles (d_cam: sus direcciones en ejes de la camara)."""
-    o = np.array(camara.posicion, dtype=float)
-    cual, p = _impactos(o, camara.rayos(d_cam), tunel)
+def _luminancia_rayos(o, d, tunel, lum, l_ambiente, marca=None):
+    """Luminancia [cd/m^2] de rayos con origen o [m] y direcciones unitarias d (en ejes del tunel)."""
+    cual, p = _impactos(o, d, tunel)
 
     normales = NORMALES[cual]
     rho = np.where(cual == 0, tunel.rho_piso, tunel.rho_paredes)
+    if marca is not None and marca["activa"]:
+        # franja vertical en una pared, de piso a techo, centrada en z_m
+        pared = 2 if marca["pared"] == "derecha" else 3
+        en_marca = (cual == pared) & (np.abs(p[..., 2] - marca["z_m"]) <= marca["ancho_m"] / 2)
+        rho = np.where(en_marca, marca["rho"], rho)
 
     # superficies lambertianas: L = rho * E / pi
     L = rho * iluminancia(tunel, lum, p, normales) / np.pi + l_ambiente
@@ -153,7 +174,13 @@ def _luminancia_bloque(camara, tunel, lum, l_ambiente, d_cam):
     return L, en_lum
 
 
-def imagen_luminancia(camara, tunel, lum, l_ambiente=0.0, d_cam=None, filas_por_bloque=None):
+def _luminancia_bloque(camara, tunel, lum, l_ambiente, d_cam, marca=None):
+    """Luminancia [cd/m^2] de un bloque de pixeles (d_cam: sus direcciones en ejes de la camara)."""
+    return _luminancia_rayos(np.array(camara.posicion, dtype=float), camara.rayos(d_cam), tunel, lum,
+                             l_ambiente, marca)
+
+
+def imagen_luminancia(camara, tunel, lum, l_ambiente=0.0, d_cam=None, filas_por_bloque=None, marca=None):
     """Luminancia [cd/m^2] vista por cada pixel cuando la luminaria esta al 100 %.
 
     Se calcula de a filas_por_bloque filas (None = toda la imagen de una vez). Cada
@@ -168,5 +195,25 @@ def imagen_luminancia(camara, tunel, lum, l_ambiente=0.0, d_cam=None, filas_por_
     en_lum = np.empty(d_cam.shape[:2], dtype=bool)
     for f in range(0, d_cam.shape[0], filas):
         L[f:f + filas], en_lum[f:f + filas] = _luminancia_bloque(camara, tunel, lum, l_ambiente,
-                                                                 d_cam[f:f + filas])
+                                                                 d_cam[f:f + filas], marca)
     return L, en_lum
+
+
+def imagen_luminancia_lineas(R, O, tunel, lum, l_ambiente, d_cam, filas_por_bloque=None, marca=None,
+                             orientacion="filas"):
+    """Luminancia [cd/m^2] con una pose por linea de lectura (obturador rodante).
+
+    R: (lineas, 3, 3) matrices de la camara al tunel; O: (lineas, 3) posiciones [m]. Las lineas son
+    filas o columnas segun la orientacion de la lectura. Hace las mismas operaciones que
+    imagen_luminancia, en lotes (una matriz por linea): con todas las poses iguales da lo mismo.
+    """
+    dc = d_cam if orientacion == "filas" else d_cam.transpose(1, 0, 2)
+    lineas = filas_por_bloque or dc.shape[0]
+    L = np.empty(dc.shape[:2])
+    en_lum = np.empty(dc.shape[:2], dtype=bool)
+    for a in range(0, dc.shape[0], lineas):
+        b = a + lineas
+        d = dc[a:b] @ R[a:b].transpose(0, 2, 1)                 # direccion de cada rayo en el tunel
+        d = d / np.linalg.norm(d, axis=-1, keepdims=True)
+        L[a:b], en_lum[a:b] = _luminancia_rayos(O[a:b, None, :], d, tunel, lum, l_ambiente, marca)
+    return (L, en_lum) if orientacion == "filas" else (L.T, en_lum.T)

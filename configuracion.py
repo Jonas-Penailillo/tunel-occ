@@ -18,6 +18,19 @@ CONFIG = {
         "ancho": 0.15,           # m, tamano en x
         "flujo_lm": 6000.0,      # lm, flujo cuando s(t) = 1 (la senal lo sube o lo baja)
     },
+    "marca": {
+        # linea vertical pintada en una pared, de piso a techo, para medir el efecto gelatina (una linea
+        # vertical de la escena se inclina en la imagen si la camara gira). Los patrones de geometria conocida
+        # bajo movimiento conocido son la base de la calibracion de camaras rodantes (Oth et al., CVPR 2013)
+        "activa": False,         # True/False; apagada, el video no cambia
+        "pared": "derecha",      # "derecha" (x = +ancho/2) o "izquierda" (x = -ancho/2)
+        "z_m": 10.0,             # m, posicion de su centro a lo largo del tunel
+        "ancho_m": 0.10,         # m, ancho de la franja (a lo largo del tunel)
+        "rho": 0.05,             # sin unidad (0 a 1), reflectancia de la marca (la pared tiene rho_paredes)
+        "tolerancia_pendiente": 0.01,  # sin unidad, diferencia relativa maxima entre la pendiente medida y la
+                                       # exacta para pasar la prueba (1 %)
+        "rms_max_px": 0.1,       # px, error RMS maximo entre el corrimiento medido y el exacto para pasar
+    },
     "camara": {
         "posicion": [0.0, 1.5, 0.0],   # m (x, y, z)
         "inclinacion_deg": 15.0,       # grados, cuanto mira hacia arriba
@@ -137,7 +150,16 @@ CONFIG = {
     "vibracion": {
         # giros y desplazamientos de la camara en ejes del tunel (giro positivo: cabeceo mira mas
         # arriba, guinada mira mas a la derecha, alabeo sube el lado derecho)
-        "modo": "vehiculo",            # "vehiculo" (LHD), "pared" (camara fija a la roca) o "ninguna"
+        "modo": "vehiculo",            # "vehiculo" (LHD), "pared" (camara fija a la roca), "giro" (prueba sin
+                                       # azar, ver abajo) o "ninguna"
+        "giro": {
+            # prueba de verificacion: la camara gira con velocidad angular constante en torno a su propio eje
+            # vertical (paneo), un caso con solucion exacta (Oberkampf y Roy 2010; Longuet-Higgins y
+            # Prazdny 1980). Positiva: la camara gira a la derecha y la escena se corre a la izquierda.
+            # Con 1 rad/s el corrimiento en el cuadro es de unos 15 px (con 0.047 rad/s, como el alabeo
+            # del LHD, seria menor que 1 px). Con omega = 0 sirve para comprobar el calculo por linea.
+            "omega_rad_s": 1.0,        # rad/s
+        },
         "vehiculo": {
             # LHD con la camara rigida en el techo de la cabina o del canopy, mirando al techo del tunel.
             # Aceleraciones RMS sin ponderar en el chasis (asiento / 1.3; ver informe para las fuentes)
