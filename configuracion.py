@@ -164,6 +164,9 @@ CONFIG = {
             "f_max_hz": 100.0,             # Hz (ESTIMACION)
         },
         "df_hz": 0.025,                # Hz, separacion entre frecuencias; 1/df_hz debe superar duracion_s
+        "welch_segmento_s": 4.0,       # s, largo de cada trozo de Welch con que se comprueba el espectro:
+                                       # resolucion df = 1/T (0.25 Hz), estimable desde 2*df (0.5 Hz). Si el
+                                       # video dura menos, se usa un solo trozo del largo del video
         "semilla": 2,                  # sin unidad; misma semilla = misma vibracion (distinta a la del sensor)
     },
     "desenfoque": {

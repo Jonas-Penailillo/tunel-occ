@@ -84,11 +84,20 @@ if 1 / vcfg["df_hz"] < c["simulacion"]["duracion_s"]:
     print("Aviso: 1/df_hz es menor que la duracion; la vibracion se repite dentro del video")
 if vib.modo == "vehiculo" and vcfg["vehiculo"]["f2_hz"] > vib.f_max:
     print("Aviso: f2_hz esta fuera de la banda; el segundo pico no se simula")
-fs_fino = 2.5 * vib.f_max                                  # Hz, sobre el doble de la frecuencia mas alta
-t_fino = np.arange(0, c["simulacion"]["duracion_s"], 1 / fs_fino)
-fino = {d: vib.en(t_fino, d, si=True) for d in (0, 1, 2)}  # posicion, velocidad y aceleracion, en SI
-n_seg = 2 ** int(np.log2(max(len(t_fino) // 2, 16)))      # largo de cada trozo de Welch
-espectro_medido = {d: {k: welch(fino[d][k], fs_fino, n_seg) for k in COMPONENTES} for d in (0, 1, 2)}
+espectro_medido = welch_info = None
+if vib.activa:
+    fs_fino = 2.5 * vib.f_max                              # Hz, sobre el doble de la frecuencia mas alta
+    t_fino = np.arange(0, c["simulacion"]["duracion_s"], 1 / fs_fino)
+    fino = {d: vib.en(t_fino, d, si=True) for d in (0, 1, 2)}   # posicion, velocidad y aceleracion, en SI
+    # Welch: trozos de welch_segmento_s (resolucion df = 1/T); si el video es mas corto, un solo trozo
+    n_seg = min(int(round(vcfg["welch_segmento_s"] * fs_fino)), len(t_fino))   # muestras por trozo
+    if n_seg >= 8:
+        df_welch = fs_fino / n_seg                         # Hz, resolucion en frecuencia
+        welch_info = dict(T=n_seg / fs_fino, n_seg=n_seg, fs=fs_fino, df=df_welch,
+                          n_trozos=(len(t_fino) - n_seg) // (n_seg // 2) + 1,   # con 50 % de traslape
+                          f_estimable=2 * df_welch,        # Hz: lobulo principal de Hann = +-2 df
+                          acortado=n_seg < int(round(vcfg["welch_segmento_s"] * fs_fino)))
+        espectro_medido = {d: {k: welch(fino[d][k], fs_fino, n_seg) for k in COMPONENTES} for d in (0, 1, 2)}
 
 # 5. desenfoque: subinstantes de cada cuadro (camara y promedio de s(t) en cada subintervalo)
 n = len(t_cuadros)
@@ -217,7 +226,7 @@ figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen,
               carpeta / "como_se_genera_un_cuadro.png", fotos, vib.activa)
 figura_movimiento(t_cuadros, d_proy, d_med, carpeta / "movimiento_luminaria.png", recortes)
 if vib.activa:
-    figura_espectro(vib, espectro_medido, carpeta / "espectro_vibracion.png")
+    figura_espectro(vib, espectro_medido, carpeta / "espectro_vibracion.png", welch_info=welch_info)
 figura_lectura(lec, t_cuadros, sen["t_exp"], s, fotos[k_f] if lec.modo != "global" else fotos[k_max], perfil,
                medicion, ancho_teo, rampa_teo if rampa_aplica else None, lcfg["perfil"], zona_lum,
                carpeta / "lectura_sensor.png", ref=ref_f, contraste_teo=contraste_teo)
@@ -279,8 +288,21 @@ if vib.activa:
         m = vcfg["pared"]
         texto_modo = f"""- Modo "pared": cámara fija a la roca con un soporte rígido.
 - Velocidad RMS {m['rms_velocidad_m_s'] * 1e3:g} mm/s en cada eje, con espectro de velocidad plano; giros = velocidad / {m['velocidad_onda_m_s']:g} m/s."""
+    if welch_info is None:
+        texto_welch = ("- Espectro de la serie simulada no estimable: el video dura menos que 8 muestras de la serie fina "
+                       f"({c['simulacion']['duracion_s']:g} s).")
+    else:
+        w = welch_info
+        texto_welch = (f"- Comprobación del espectro con Welch (ventana de Hann, 50 % de traslape): trozos de {w['T']:.2f} s "
+                       f"({w['n_seg']} muestras a {w['fs']:g} Hz), Δf = 1/T = {w['df']:.3f} Hz, {w['n_trozos']} trozo(s) "
+                       f"promediado(s). Espectro no estimable bajo 2·Δf = {w['f_estimable']:.2f} Hz: ahí el lóbulo principal "
+                       "de la ventana de Hann (±2·Δf; Harris 1978) mezcla la componente continua.")
+        if w["acortado"]:
+            texto_welch += (f"\n  El video dura {c['simulacion']['duracion_s']:g} s, menos que welch_segmento_s = "
+                            f"{vcfg['welch_segmento_s']:g} s: se usó un solo trozo del largo del video, sin promediar.")
     texto_vibracion = f"""{texto_modo}
 - Banda {vib.f_min:g} a {vib.f_max:g} Hz; {len(vib.f)} frecuencias cada {vcfg['df_hz']} Hz; semilla {vcfg['semilla']}.
+{texto_welch}
 
 ![Espectro de la vibración usada](espectro_vibracion.png)
 
@@ -342,7 +364,9 @@ GENERACION = """Cada componente es un proceso gaussiano estacionario, independie
    Desplazamiento o ángulo q, velocidad v y aceleración a: S_v = S_a/(2πf)², S_q = S_a/(2πf)⁴ (Newland 1993).
    Se genera q(t) = Σ_n A_n·cos(2πf_n·t + φ_n), con A_n = √(2·S_q(f_n)·Δf) y fases φ_n al azar uniformes en [0, 2π)
    (Shinozuka y Deodatis 1991); la velocidad y la aceleración son las derivadas exactas de esa suma.
-   El espectro de la serie simulada se comprueba con el método de Welch (Welch 1967)."""
+   El espectro de la serie simulada se comprueba con el método de Welch (Welch 1967): trozos de duración T con
+   ventana de Hann y 50 % de traslape; la resolución es Δf = 1/T y bajo unos 2·Δf el estimado no sirve, porque el
+   lóbulo principal de la ventana mide ±2·Δf (Harris 1978)."""
 if vib.modo == "vehiculo":
     m = vcfg["vehiculo"]
     modelo_vibracion = f"""8. Vibración de la cámara, modo "vehiculo": LHD con la cámara rígida en el techo de la cabina o del canopy.
@@ -400,7 +424,9 @@ if vib.activa:
      Applied Mechanics Reviews 44(4):191-204. https://doi.org/10.1115/1.3119501
    - Welch, P. D. (1967). The use of fast Fourier transform for the estimation of power spectra: a method based on
      time averaging over short, modified periodograms. IEEE Transactions on Audio and Electroacoustics 15(2):70-73.
-     https://doi.org/10.1109/TAU.1967.1161901"""
+     https://doi.org/10.1109/TAU.1967.1161901
+   - Harris, F. J. (1978). On the use of windows for harmonic analysis with the discrete Fourier transform.
+     Proceedings of the IEEE 66(1):51-83. https://doi.org/10.1109/PROC.1978.10837"""
 archivos = ("video.mp4, tiempos_cuadros.csv, como_se_genera_un_cuadro.png, movimiento_luminaria.png, "
             + ("espectro_vibracion.png, " if vib.activa else "") + "lectura_sensor.png, parametros_usados.json, informe.md")
 

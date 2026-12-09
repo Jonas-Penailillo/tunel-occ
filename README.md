@@ -52,7 +52,7 @@ Todas las variables están en el diccionario `CONFIG`, cada una con su unidad en
 | `sensor` | tasas de cuadro posibles [cuadros/s], exposición [s], ganancia [DN/((cd/m²)·s)], gamma, semilla del sorteo de fps |
 | `senal` | forma de s(t): `constante`, `parpadeo` o `rizado`, y sus parámetros. Por defecto, rizado de 100 Hz (red de 50 Hz rectificada) con r = 0.05, una estimación con su fuente en el comentario |
 | `simulacion` | duración del video [s] y luz ambiente [cd/m²] |
-| `vibracion` | `modo`: `"vehiculo"` (LHD), `"pared"` (cámara fija a la roca) o `"ninguna"`. Vehículo: aceleración RMS de cada eje [rad/s² o m/s²], picos `f1_hz` y `f2_hz` [Hz] con su amortiguamiento, parte de la varianza en el segundo pico, caída bajo `f_caida_hz` [Hz] y banda [Hz]. Pared: velocidad RMS [m/s], velocidad de onda en la roca [m/s] y banda [Hz]. Comunes: separación entre frecuencias [Hz] y semilla |
+| `vibracion` | `modo`: `"vehiculo"` (LHD), `"pared"` (cámara fija a la roca) o `"ninguna"`. Vehículo: aceleración RMS de cada eje [rad/s² o m/s²], picos `f1_hz` y `f2_hz` [Hz] con su amortiguamiento, parte de la varianza en el segundo pico, caída bajo `f_caida_hz` [Hz] y banda [Hz]. Pared: velocidad RMS [m/s], velocidad de onda en la roca [m/s] y banda [Hz]. Comunes: separación entre frecuencias [Hz], semilla y largo de los trozos de Welch [s] (`welch_segmento_s`) |
 | `lectura` | cómo lee el sensor cada línea: `perfil` (`"personalizado"` o uno de `perfiles`, que fija resolución, fps posibles y lectura), `modo` (`"global"`, `"rodante"` o `"global_reset"`), `t_fila_s` [s] o `t_lectura_s` [s], `orientacion` (`"filas"` o `"columnas"`), `sentido` (`"directo"` o `"inverso"`), líneas leídas a la vez, líneas del sensor por línea de la imagen (binning o escalado), líneas extra leídas antes y después de la imagen (recorte), el umbral [cd/m²] y la fracción que definen las zonas iluminadas, y el mínimo [DN] de los píxeles con que se miden las franjas. Por defecto, el perfil `celular_1080p60`. Los perfiles traen sus fuentes en comentarios |
 | `desenfoque` | subinstantes por cuadro (`"auto"` o un número fijo), paso máximo de la imagen entre subinstantes [px], máximo de subinstantes y subinstantes de la referencia en la prueba de convergencia |
 | `computo` | cantidad de procesos (`"auto"` o un número), parte de la RAM que se puede usar, RAM por píxel de cada proceso [B/px] y filas por bloque al calcular la escena |
@@ -75,7 +75,8 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
   de los subinstantes). Con vibración, abajo hay un recorte ampliado de la luminaria sin y con desenfoque, en el
   cuadro en que más se mueve dentro de la exposición.
 - `espectro_vibracion.png` (solo con vibración): densidad espectral de aceleración, velocidad y desplazamiento
-  o ángulo de cada eje, la pedida (línea continua) y la estimada con Welch sobre la serie simulada (punteada).
+  o ángulo de cada eje, la pedida (línea continua) y la estimada con Welch sobre la serie simulada (punteada; bajo
+  2·Δf no se dibuja, porque ahí no es estimable).
   La zona bajo 1 Hz va sombreada.
 - `lectura_sensor.png`: diagrama de tiempos de la lectura del sensor en dos cuadros seguidos (la ventana de
   exposición de cada línea, su lectura y el tiempo muerto), con s(t) encima. Fuera del modo global, abajo hay un
@@ -122,7 +123,10 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
    - Modo `"pared"` (cámara fija a la roca): velocidad con espectro plano en la banda; giros ω = v/c.
    Velocidad y desplazamiento: S_v = S_a/(2πf)², S_q = S_a/(2πf)⁴ (Newland, 1993). Se genera por representación
    espectral, q(t) = Σ A_n cos(2π f_n t + fase_n) con A_n = √(2·S_q(f_n)·Δf) y fases al azar (Shinozuka y Deodatis,
-   1991); el espectro de la serie simulada se comprueba con el método de Welch (1967). Las fuentes de cada valor,
+   1991); el espectro de la serie simulada se comprueba con el método de Welch (1967), con trozos de
+   `welch_segmento_s` (4 s: Δf = 0,25 Hz) y 50 % de traslape; bajo 2·Δf el estimado no sirve (lóbulo principal de
+   la ventana de Hann, Harris 1978). Si el video dura menos que un trozo, se usa uno solo del largo del video y el
+   informe dice desde qué frecuencia es estimable. Las fuentes de cada valor,
    con DOI o enlace, y cuáles son estimaciones, quedan en el `informe.md` de cada corrida.
    La pose de la cámara es R = R_vehículo · R_inclinación, con R_vehículo = R_y(guiñada) · R_x(cabeceo) · R_z(alabeo).
 9. **Desenfoque por movimiento** (`desenfoque.py`, `paralelo.py`). El sensor acumula ∫ s(t)·L0(x, y; pose(t)) dt.

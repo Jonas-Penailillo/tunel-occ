@@ -166,12 +166,13 @@ def figura_movimiento(t_cuadros, d_proy, d_med, ruta, recortes=None):
     plt.close(fig)
 
 
-def figura_espectro(vib, medido, ruta, f_corte=1.0):
+def figura_espectro(vib, medido, ruta, f_corte=1.0, welch_info=None):
     """Densidad espectral de potencia de cada componente de la vibracion, en SI.
 
-    vib:     objeto Vibracion (frecuencias vib.f y espectros pedidos S_a, S_v, S_q).
-    medido:  {derivada: {componente: (f, P)}} estimado con Welch; derivada 2, 1, 0.
-    f_corte: frecuencia [Hz] bajo la cual se sombrea (movimiento lento).
+    vib:        objeto Vibracion (frecuencias vib.f y espectros pedidos S_a, S_v, S_q).
+    medido:     {derivada: {componente: (f, P)}} estimado con Welch; derivada 2, 1, 0 (o None si no se pudo).
+    f_corte:    frecuencia [Hz] bajo la cual se sombrea (movimiento lento).
+    welch_info: dict con df, n_trozos y f_estimable [Hz]; bajo f_estimable no se dibuja el estimado.
     """
     from .vibracion import COMPONENTES
     filas = ((2, vib.S_a, "aceleración", ("(m/s²)²/Hz", "(rad/s²)²/Hz")),
@@ -184,16 +185,18 @@ def figura_espectro(vib, medido, ruta, f_corte=1.0):
     fig, ejes = plt.subplots(3, 2, figsize=(11, 10), sharex=True)
     fig.suptitle(f'Espectro de la vibración usada (modo "{vib.modo}", banda {vib.f_min:g} a {vib.f_max:g} Hz)',
                  fontsize=14, weight="bold", x=0.02, ha="left")
-    f_bajo = medido[2][COMPONENTES[0]][0][1]      # primera frecuencia de Welch distinta de 0
+    f_bajo = welch_info["df"] if medido is not None else vib.f[0]   # primera frecuencia de Welch distinta de 0
     for r, (d, S, que, unidades) in enumerate(filas):
         for col, claves in enumerate(columnas):
             ax = ejes[r, col]
             ax.axvspan(f_bajo / 2, f_corte, color=GRIS, alpha=0.08, lw=0)
             for k, color in zip(claves, colores):
                 pedido = np.where(S[k] > 0, S[k], np.nan)
-                f_m, P_m = medido[d][k]
                 ax.loglog(vib.f, pedido, color=color, lw=2, label=nombres[k])
-                ax.loglog(f_m[1:], np.where(P_m[1:] > 0, P_m[1:], np.nan), ":", color=color, lw=1.4)
+                if medido is not None:
+                    f_m, P_m = medido[d][k]
+                    dibujar = (f_m >= welch_info["f_estimable"]) & (P_m > 0)   # bajo 2*df no es estimable
+                    ax.loglog(f_m, np.where(dibujar, P_m, np.nan), ":", color=color, lw=1.4)
             en_banda = np.concatenate([S[k][S[k] > 0] for k in claves])
             if len(en_banda):                     # eje y segun el espectro pedido, no segun el estimado
                 ax.set_ylim(en_banda.min() / 30, en_banda.max() * 10)
@@ -208,8 +211,10 @@ def figura_espectro(vib, medido, ruta, f_corte=1.0):
                 ax.set_xlabel("frecuencia [Hz]")
     ejes[0, 0].text(f_corte * 0.93, 0.97, f"bajo {f_corte:g} Hz", transform=ejes[0, 0].get_xaxis_transform(),
                     ha="right", va="top", fontsize=9, color=GRIS)
-    fig.text(0.02, 0.008, "Línea continua: espectro pedido (ejes con el mismo RMS pedido se superponen).\n"
-             f"Punteada: estimado con Welch sobre la serie simulada (resolución {f_bajo:.2f} Hz).",
+    nota = ("Punteada: estimado con Welch sobre la serie simulada (Δf = {df:.2f} Hz, {n_trozos} trozo(s); no estimable "
+            "bajo {f_estimable:.2f} Hz, no se dibuja).".format(**welch_info) if medido is not None
+            else "Sin estimado con Welch: el video es demasiado corto.")
+    fig.text(0.02, 0.008, "Línea continua: espectro pedido (ejes con el mismo RMS pedido se superponen).\n" + nota,
              fontsize=10, color=GRIS, va="bottom")
     fig.tight_layout(rect=(0, 0.045, 1, 0.95))
     fig.savefig(ruta, dpi=130)
