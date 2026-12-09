@@ -55,8 +55,8 @@ if errores:
 cam = Camara(**c["camara"])
 L, _ = imagen_luminancia(cam, Tunel(**c["tunel"]), Luminaria(**c["luminaria"]),
                          l_ambiente=c["simulacion"]["l_ambiente"], filas_por_bloque=c["computo"]["filas_por_bloque"])
-s = partial(senal.parpadeo, f=F_HZ, m=M)
-F = lec.factores(s, np.array([0.0]), sen["t_exp"])[0]
+P = partial(senal.parpadeo_P, f=F_HZ, m=M)              # integral de la senal
+F = lec.factores(P, np.array([0.0]), sen["t_exp"])[0]
 foto = sensor.foto(L, lec.forma(F), sen["t_exp"], sen["ganancia"], sen["gamma"])
 ref = sensor.foto(L, lec.forma(lec.duracion_relativa(sen["t_exp"])), sen["t_exp"], sen["ganancia"], sen["gamma"])
 perfil, _ = perfil_por_linea(foto, ref, lec.orientacion, sen["gamma"])

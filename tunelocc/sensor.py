@@ -12,12 +12,6 @@ Mas adelante: obturador rodante y ruido del sensor.
 import numpy as np
 
 
-def promedio_en_exposicion(senal, t_inicio, t_exp, n=200):
-    """Promedio de s(t) entre t_inicio y t_inicio + t_exp (integral numerica)."""
-    tt = t_inicio[:, None] + np.linspace(0, t_exp, n)[None, :]
-    return senal(tt).mean(axis=1)
-
-
 def foto(L, factor, t_exp, ganancia, gamma=1.0):
     """Una foto de 8 bits a partir de la imagen de luminancia L.
 

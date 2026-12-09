@@ -63,9 +63,9 @@ if errores:
 tunel, lum, cam = Tunel(**c["tunel"]), Luminaria(**c["luminaria"]), Camara(**c["camara"])
 filas, l_amb = c["computo"]["filas_por_bloque"], c["simulacion"]["l_ambiente"]
 d_cam = cam.direcciones_camara()
-s = partial(getattr(senal, c["senal"]["tipo"]), **c["senal"]["parametros"])
+P = partial(getattr(senal, c["senal"]["tipo"] + "_P"), **c["senal"]["parametros"])   # integral de la senal
 ini, dur = lec.ventanas(sen["t_exp"])
-F0 = lec.factores(s, np.array([0.0]), sen["t_exp"])[0]
+F0 = lec.factores(P, np.array([0.0]), sen["t_exp"])[0]
 L_sin, _ = imagen_luminancia(cam, tunel, lum, l_amb, d_cam, filas)
 L_con, _ = imagen_luminancia(cam, tunel, lum, l_amb, d_cam, filas, marca)
 
@@ -84,7 +84,7 @@ def preparar(omega, con_marca):
     vcfg = copy.deepcopy(c["vibracion"])
     vcfg["modo"], vcfg["giro"] = "giro", {"omega_rad_s": omega}
     vib = Vibracion(vcfg, cam.inclinacion_deg)
-    lineas = dict(cam=cam, vib=vib, fasores=None, ini=ini, dur=dur, dur0=float(dur[0, 0]), s=s,
+    lineas = dict(cam=cam, vib=vib, fasores=None, ini=ini, dur=dur, dur0=float(dur[0, 0]), P=P,
                   orientacion=lec.orientacion)
     paralelo._iniciar(tunel, lum, l_amb, sen, d_cam, filas, marca if con_marca else None, lineas)
     return vib
@@ -106,7 +106,7 @@ for omega in OMEGAS:
     N = int(desenfoque.n_por_cuadro_lineas(cam, vib, np.array([0.0]), ini, dur, puntos, dcfg["n_referencia"], dcfg)[0][0])
     foto = paralelo.cuadro_lineas((0.0, N))[0]
     foto_sin = paralelo.cuadro_lineas((0.0, N, {"marca": False}))[0]
-    sub = [desenfoque.subinstante_por_linea(ini, dur, 0.0, N, j, s, sen["t_exp"]) for j in range(N)]
+    sub = [desenfoque.subinstante_por_linea(ini, dur, 0.0, N, j, P, sen["t_exp"]) for j in range(N)]
     r = gelatina.medir(foto, foto_sin, ref, ref_sin, sen["gamma"], cam, tunel, marca,
                        np.column_stack([t for t, _ in sub]), np.column_stack([p for _, p in sub]),
                        omega, lec.t_linea_imagen)

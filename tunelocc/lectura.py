@@ -87,18 +87,17 @@ class Lectura:
         """Exposicion de cada linea de la imagen dividida por t_exp (1 salvo en global_reset)."""
         return self.ventanas(t_exp)[1].mean(axis=1) / t_exp
 
-    def factores(self, s, t_cuadros, t_exp, n=200):
+    def factores(self, P, t_cuadros, t_exp):
         """Luz de cada linea de la imagen en cada cuadro, relativa a t_exp con s = 1. Forma (cuadros, n_img).
 
         Linea j: (1/m) * suma sobre sus m lineas del sensor de la integral de s(t) en su ventana, / t_exp.
-        Cada integral se calcula como duracion * promedio de n muestras (igual que en sensor.py).
+        P es la integral de la senal (senal.py): la integral en [a, b] es P(b) - P(a), exacta.
         """
         ini, dur = self.ventanas(t_exp)
-        u = np.linspace(0, 1, n)
         salida = np.empty((len(t_cuadros), self.n_img))
         for k, t_k in enumerate(t_cuadros):
-            tt = t_k + ini[..., None] + dur[..., None] * u              # (n_img, m, n)
-            salida[k] = (s(tt).mean(axis=-1) * dur).mean(axis=1) / t_exp
+            a = t_k + ini                                               # inicio de cada ventana (n_img, m)
+            salida[k] = (P(a + dur) - P(a)).mean(axis=1) / t_exp
         return salida
 
     def forma(self, v):

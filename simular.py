@@ -63,6 +63,7 @@ filas = c["computo"]["filas_por_bloque"]
 L, en_lum = imagen_luminancia(cam, tunel, lum, l_ambiente=c["simulacion"]["l_ambiente"], filas_por_bloque=filas,
                               marca=c["marca"])
 s = partial(getattr(senal, c["senal"]["tipo"]), **c["senal"]["parametros"])
+P = partial(getattr(senal, c["senal"]["tipo"] + "_P"), **c["senal"]["parametros"])   # su integral (senal.py)
 print(f"Escena lista: {cam.ancho_px}x{cam.alto_px} px, {int(en_lum.sum())} px ven la luminaria")
 
 # 3. instantes de cada cuadro (fps inestable) y luz promedio en cada exposicion
@@ -70,9 +71,9 @@ t_cuadros = sensor.tiempos_de_cuadro(c["simulacion"]["duracion_s"], sen["fps_pos
 if sen["t_exp"] > 1 / max(sen["fps_posibles"]):
     print("Aviso: la exposicion es mas larga que el intervalo entre cuadros")
 if lec.modo == "global":
-    factores = sensor.promedio_en_exposicion(s, t_cuadros, sen["t_exp"])
+    factores = senal.promedio(P, t_cuadros, sen["t_exp"])
 else:
-    F_lineas = lec.factores(s, t_cuadros, sen["t_exp"])   # luz de cada linea en cada cuadro (cuadros, lineas)
+    F_lineas = lec.factores(P, t_cuadros, sen["t_exp"])   # luz de cada linea en cada cuadro (cuadros, lineas)
     factores = F_lineas.mean(axis=1)                      # promedio de las lineas, para el csv y las figuras
 intervalos = np.diff(t_cuadros, append=np.nan)
 np.savetxt(carpeta / "tiempos_cuadros.csv",
@@ -130,7 +131,7 @@ if vib.activa:
 else:
     n_sub = np.ones(n, dtype=int)
 if not lineal:
-    sub = [desenfoque.subinstantes(t_cuadros[k], sen["t_exp"], n_sub[k], s) for k in range(n)]
+    sub = [desenfoque.subinstantes(t_cuadros[k], sen["t_exp"], n_sub[k], P) for k in range(n)]
     camaras_sub = desenfoque.camaras_en(cam, vib, np.concatenate([tau for tau, _ in sub]))
     inicio_k = np.concatenate([[0], np.cumsum(n_sub)])    # donde empiezan las camaras de cada cuadro
     tareas = [(camaras_sub[inicio_k[k]:inicio_k[k + 1]], sub[k][1]) for k in range(n)]
@@ -160,13 +161,13 @@ if vib.activa:
             t_prueba = t_cuadros[0] + 0.5 * dur_s[0, 0]
             q_f, q_d = fasores.en(t_prueba), vib.en(t_prueba + fasores.o)
             dif_fasores = max(float(np.abs(q_f[k] - q_d[k]).max()) for k in COMPONENTES)
-        lineas = dict(cam=cam, vib=vib, fasores=fasores, ini=ini_s, dur=dur_s, dur0=float(dur_s[0, 0]), s=s,
+        lineas = dict(cam=cam, vib=vib, fasores=fasores, ini=ini_s, dur=dur_s, dur0=float(dur_s[0, 0]), P=P,
                       orientacion=lec.orientacion)
     pool = paralelo.abrir(n_proc, tunel, lum, c["simulacion"]["l_ambiente"], sen, cam.direcciones_camara(), filas,
                           marca, lineas)
     if not lineal:
         def tarea_con(k, N):
-            tau, pesos = desenfoque.subinstantes(t_cuadros[k], sen["t_exp"], N, s)
+            tau, pesos = desenfoque.subinstantes(t_cuadros[k], sen["t_exp"], N, P)
             return desenfoque.camaras_en(cam, vib, tau), pesos
 
         referencia = pool.apply_async(paralelo.cuadro, (tarea_con(k_conv, dcfg["n_referencia"]),))
@@ -270,6 +271,8 @@ if lineal:
     perfil, _ = perfil_por_linea(fotos[k_f], ref_f, lec.orientacion, sen["gamma"], dn_min=lcfg["dn_min_perfil"])
     if lec.modo == "rodante" and f_senal:
         medicion = ajustar_seno(perfil) if es_rizado else medir_franjas(perfil)
+        if es_rizado and medicion is not None and medicion["contraste"] < 1e-6:
+            medicion = None                               # perfil plano (bajo una parte por millon): sin franjas
 
 # 8c. efecto gelatina (prueba con giro constante y marca): corrimiento de la marca en el cuadro k_f, medido
 #     en la imagen y exacto (proyeccion pinhole, sin trazado de rayos)
@@ -281,7 +284,7 @@ if prueba_gelatina:
     ref_m = sensor.foto(L, lec.forma(F_lineas[k_f]), sen["t_exp"], sen["ganancia"], sen["gamma"])
     ref_sm = sensor.foto(L_sin_marca, lec.forma(F_lineas[k_f]), sen["t_exp"], sen["ganancia"], sen["gamma"])
     N_g = int(n_sub[k_f])
-    sub_g = [desenfoque.subinstante_por_linea(ini_s, dur_s, t_cuadros[k_f], N_g, j, s, sen["t_exp"]) for j in range(N_g)]
+    sub_g = [desenfoque.subinstante_por_linea(ini_s, dur_s, t_cuadros[k_f], N_g, j, P, sen["t_exp"]) for j in range(N_g)]
     T_g = np.column_stack([tau for tau, _ in sub_g])     # instantes (filas, N)
     P_g = np.column_stack([p for _, p in sub_g])         # pesos (filas, N)
     gel = gelatina.medir(fotos[k_f], foto_sin_marca, ref_m, ref_sm, sen["gamma"], cam, tunel, marca, T_g, P_g,
@@ -289,6 +292,20 @@ if prueba_gelatina:
     if gel is not None:
         gel.update(N=N_g, pasa=gelatina.pasa(gel, marca["tolerancia_pendiente"], marca["rms_max_px"]),
                    recorte_rep=ref_m, recorte_cuadro=fotos[k_f])
+
+# 8d. cambio respecto del paso anterior (promedio de s con 200 muestras): luz de cada linea en todos los
+#     cuadros y, con la escena en reposo, pixeles que cambian en los 60 cuadros en que mas cambia la luz
+u = np.linspace(0, 1, 200)                                # muestras del metodo anterior, extremos incluidos
+F_nue = lec.factores(P, t_cuadros, sen["t_exp"])          # luz de cada linea, exacta (cuadros, lineas)
+F_ant = np.array([(s(t_k + ini_s[..., None] + dur_s[..., None] * u).mean(axis=-1) * dur_s).mean(axis=1)
+                  for t_k in t_cuadros]) / sen["t_exp"]
+dF = np.abs(F_ant - F_nue).max(axis=1)                    # cambio maximo de la luz en cada cuadro
+cambio = dict(luz=float(dF.max()), cuadros=min(60, n), px=0, dn=0)
+for k in np.argsort(dF)[-cambio["cuadros"]:]:
+    d = np.abs(sensor.foto(L, lec.forma(F_ant[k]), sen["t_exp"], sen["ganancia"], sen["gamma"]).astype(int)
+               - sensor.foto(L, lec.forma(F_nue[k]), sen["t_exp"], sen["ganancia"], sen["gamma"]).astype(int))
+    cambio["px"] += int((d > 0).sum())
+    cambio["dn"] = max(cambio["dn"], int(d.max()))
 
 # 9. figuras y copia de los parametros
 figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen,
@@ -568,8 +585,7 @@ if lec.modo == "rodante" and f_senal:
     if es_rizado and medicion is not None:
         dif_ancho = 100 * (medicion["ancho"] / ancho_teo - 1)
         dif_c = (f"{100 * (medicion['contraste'] / contraste_teo - 1):+.2f} % respecto de la teoría"
-                 if contraste_teo > 1e-9 else "teoría 0, porque la exposición es un múltiplo de 1/f; lo que queda, "
-                 "del orden de r/200, viene de promediar s(t) con 200 muestras (ver Limitaciones)")
+                 if contraste_teo > 1e-9 else "teoría 0, porque la exposición es un múltiplo de 1/f")
         dif_dn = int(np.abs(fotos[k_f].astype(int) - ref_f.astype(int)).max())
         texto_zonas += (f"\n- Medido en el cuadro {k_f} (sinusoide de período libre ajustada a {medicion['n']} {unidad} con "
                         f"píxeles de al menos {lcfg['dn_min_perfil']} DN): ancho {medicion['ancho']:.2f} {unidad} "
@@ -587,6 +603,8 @@ if lec.modo == "rodante" and f_senal:
     else:
         if ancho_teo > lec.n_img:
             razon = f"el ancho teórico ({ancho_teo:.0f} {unidad}) supera la imagen ({lec.n_img} {unidad})"
+        elif es_rizado and contraste_teo < 1e-9:
+            razon = "la exposición dura un múltiplo exacto del período del rizado, así que su contraste teórico es 0"
         elif es_rizado:
             razon = (f"no hay suficientes {unidad} con píxeles de al menos {lcfg['dn_min_perfil']} DN, o el período "
                      "no queda determinado")
@@ -686,6 +704,15 @@ informe = f"""# Informe de simulación tunel-occ
 Nota: `video.mp4` se reproduce a {max(sen['fps_posibles'])} fps constantes; los instantes reales de cada
 cuadro están en `tiempos_cuadros.csv`, como en un video de celular con tasa variable.
 
+## Promedio de la señal en cada exposición
+- Exacto: (P(b) − P(a))/(b − a), con P(t) la integral de s(t) (senal.py).
+- Cambio respecto del método anterior (promedio de 200 muestras de s(t), extremos incluidos): en los {n} cuadros,
+  la luz relativa de una línea cambia hasta {cambio['luz']:.1e}. Con la escena en reposo, en los {cambio['cuadros']} cuadros
+  en que más cambia, cambian {cambio['px']} píxeles de {cambio['cuadros'] * cam.ancho_px * cam.alto_px}
+  ({100 * cambio['px'] / (cambio['cuadros'] * cam.ancho_px * cam.alto_px):.4f} %), como máximo en {cambio['dn']} DN; en los
+  demás cuadros la luz cambia menos. Con vibración, la escena de cada cuadro es otra, pero el cambio de luz por línea es el
+  mismo (con un subinstante por cuadro).
+
 ## Lectura del sensor
 {texto_lectura}
 
@@ -726,9 +753,9 @@ Zonas de la imagen (cámara en reposo) y franjas:
    rápido (datos a cientos o miles de Hz, con saltos). Integrando s(t) completa en cada subintervalo y aproximando
    solo la pose por la del punto medio, el único error es el del movimiento, acotado por el paso en píxeles.
    Tomar s en un solo instante equivaldría a muestrear la modulación con N puntos por exposición, lo que produce
-   aliasing temporal cuando la señal cambia dentro de un subintervalo. Así la luz total de cada cuadro es la misma
-   para cualquier N (salvo la integración numérica de s(t), con 200 muestras por subintervalo), y con N = 1 se
-   recupera el paso 2 byte a byte.
+   aliasing temporal cuando la señal cambia dentro de un subintervalo. El promedio de s en cada subintervalo es
+   exacto: (P(b) − P(a))/(b − a), con P la integral de s (senal.py; teorema fundamental del cálculo). Así la luz
+   total de cada cuadro es la misma para cualquier N, salvo el redondeo, y con N = 1 se recupera el paso 2.
    N automático: N = ⌈v_max·t_exp / paso_px⌉, con v_max la velocidad máxima en la imagen de los puntos de control,
    así entre subinstantes ningún punto se mueve más de paso_px. La imagen está muestreada a 1 px: si entre
    subinstantes se desplaza más de 1 px, la estela aparece como copias discretas en vez de un trazo continuo
@@ -753,8 +780,8 @@ Zonas de la imagen (cámara en reposo) y franjas:
     [t_k + d_n, t_k + d_n + t_exp]; global_reset [t_k, t_k + t_exp + d_n], con d_n = ⌊n/g⌋·t_fila (g líneas leídas
     a la vez). En los tres modos la línea se lee en t_k + t_exp + d_n.
     Una línea de la imagen junta m líneas del sensor (binning o escalado) y vale su promedio:
-    DN = sensor(ganancia·L0·(1/m)·Σ_q ∫ s(t) dt), cada integral sobre la ventana de su línea del sensor,
-    calculada como la duración por el promedio de 200 muestras de s(t).
+    DN = sensor(ganancia·L0·(1/m)·Σ_q ∫ s(t) dt), cada integral sobre la ventana [a, b] de su línea del sensor,
+    exacta: P(b) − P(a), con P la integral de s.
     t_lectura = ⌈N_sensor/g⌉·t_fila, y el período del cuadro es T_k = t_lectura + t_muerto,k: el tiempo muerto
     absorbe la variación del fps. Por qué: en un sensor CMOS, el tiempo de fila es el largo de línea en ciclos de
     reloj (line_length_pck, o HTS) dividido por el reloj de píxel, y el período del cuadro es el total de líneas
@@ -832,9 +859,7 @@ alcanza; ahí el error es de hasta 255 DN en unos pocos píxeles (ver convergenc
 Lectura del sensor: con m > 1, la pose de una línea de la imagen es la del promedio de sus m líneas del sensor (la cota
 del error está en Lectura del sensor). En global_reset las exposiciones de las líneas tienen distinto largo y la pose
 se calcula con la suma directa, más lenta que los fasores. N es el mismo en todas las líneas del cuadro (el de la
-línea que más lo necesita). El promedio de s(t) en cada ventana usa 200 muestras: con
-exposición larga y señal rápida habría aliasing. Antes del paso de datos se cambiará por la integral exacta, que
-tiene forma cerrada para señales por tramos (OOK, Manchester) y para el rizado senoidal. El binning y el escalado
+línea que más lo necesita). El binning y el escalado
 se modelan como el promedio de las m líneas del sensor; no hay HDR intercalado, lectura con saltos de línea ni ruido
 de lectura. Los valores de los perfiles son típicos, no medidos en la cámara de la tesis.
 Distorsión del lente: el modelo es pinhole; en una cámara real la distorsión radial también curva las líneas rectas,

@@ -113,13 +113,13 @@ def cuadro_lineas(tarea):
     opciones = tarea[2] if len(tarea) > 2 else {}
     d, x = _comun, _comun["lineas"]
     sen = d["sen"]
-    s = x["s"] if opciones.get("senal", True) else senal.constante
+    P = x["P"] if opciones.get("senal", True) else senal.constante_P     # integral de la senal
     marca = d["marca"] if opciones.get("marca", True) else None
     forma = (lambda v: v[:, None]) if x["orientacion"] == "filas" else (lambda v: v[None, :])
     suma = 0.0                                             # luz acumulada, antes de saturar
     centros, n_lum = [], []
     for j in range(N):
-        tau, pesos = desenfoque.subinstante_por_linea(x["ini"], x["dur"], t_k, N, j, s, sen["t_exp"])
+        tau, pesos = desenfoque.subinstante_por_linea(x["ini"], x["dur"], t_k, N, j, P, sen["t_exp"])
         R, O = poses_de_lineas(x, t_k, N, j, tau)
         L, en_lum = imagen_luminancia_lineas(R, O, d["tunel"], d["lum"], d["l_ambiente"], d["d_cam"],
                                              d["filas_por_bloque"], marca, x["orientacion"])
@@ -141,7 +141,7 @@ def abrir(n_procesos, tunel, lum, l_ambiente, sen, d_cam, filas_por_bloque, marc
 
     lineas (solo para cuadro_lineas): dict con cam (camara en reposo), vib (Vibracion), fasores
     (PosesPorLinea o None), ini y dur (ventanas de las lineas del sensor, (lineas, m)), dur0 (duracion
-    comun si todas son iguales), s (senal) y orientacion. Con 'fork', los arreglos grandes (como la
+    comun si todas son iguales), P (integral de la senal) y orientacion. Con 'fork', los arreglos grandes (como la
     matriz de fasores) se comparten con los procesos sin copiarlos mientras no se modifiquen.
     """
     return mp.get_context("fork").Pool(n_procesos, initializer=_iniciar,

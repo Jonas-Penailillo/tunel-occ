@@ -22,7 +22,7 @@ subinstantes estan dentro de ella (subinstante_por_linea). Con N = 1 se obtiene 
 """
 from dataclasses import replace
 import numpy as np
-from . import sensor
+from . import senal
 
 
 def camaras_en(cam, vib, t):
@@ -67,26 +67,26 @@ def n_por_cuadro(cota, cfg):
     return np.full(len(cota), int(cfg["n_subinstantes"]))
 
 
-def subinstantes(t_k, t_exp, N, s):
-    """Instantes tau_j (mitad de cada subintervalo) y promedio de s(t) en cada subintervalo."""
+def subinstantes(t_k, t_exp, N, P):
+    """Instantes tau_j (mitad de cada subintervalo) y promedio exacto de s(t) en cada subintervalo (P: su integral)."""
     dt = t_exp / N
     tau = t_k + (np.arange(N) + 0.5) * dt
-    return tau, sensor.promedio_en_exposicion(s, t_k + np.arange(N) * dt, dt)
+    return tau, senal.promedio(P, t_k + np.arange(N) * dt, dt)
 
 
-def subinstante_por_linea(ini, dur, t_k, N, j, s, t_exp, n=200):
+def subinstante_por_linea(ini, dur, t_k, N, j, P, t_exp):
     """Subinstante j de N en cada linea de la imagen: instantes [s] y pesos, ambos con forma (lineas,).
 
     ini, dur: inicio (desde t_k) y duracion [s] de la exposicion de cada linea del sensor, (lineas, m).
     La parte j de la ventana de la linea q del sensor es [ini_q + j*dur_q/N, ini_q + (j+1)*dur_q/N].
     Instante: punto medio de esa parte, promediado sobre las m lineas del sensor de la linea de la
-    imagen (con m = 1, exacto). Peso: (1/m) * suma_q dur_q * (promedio de s en la parte) / t_exp, con n
-    muestras como en Lectura.factores; la luz de la linea es (t_exp/N) * suma_j peso_j * L_j, como en
+    imagen (con m = 1, exacto). Peso: (1/m) * suma_q dur_q * (promedio de s en la parte) / t_exp, con el
+    promedio exacto de la integral P; la luz de la linea es (t_exp/N) * suma_j peso_j * L_j, como en
     el modo global (paralelo.cuadro). Con N = 1 el peso es exactamente el factor de Lectura.factores.
     """
-    u = np.linspace(0, 1, n)
-    tt = t_k + ini[..., None] + dur[..., None] / N * (j + u)               # (lineas, m, n)
-    pesos = (s(tt).mean(axis=-1) * dur).mean(axis=1) / t_exp
+    a = t_k + ini + j * dur / N                            # inicio de la parte j (lineas, m)
+    b = t_k + ini + (j + 1) * dur / N                      # fin de la parte j
+    pesos = ((P(b) - P(a)) * N).mean(axis=1) / t_exp       # (P(b) - P(a)) * N = promedio de s * dur
     tau = t_k + (ini + (j + 0.5) * dur / N).mean(axis=1)
     return tau, pesos
 

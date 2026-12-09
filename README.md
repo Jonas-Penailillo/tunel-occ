@@ -90,7 +90,8 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
   corrimiento fila por fila, medido en la imagen y exacto.
 - `parametros_usados.json`: copia exacta de la configuración usada en esa corrida (con el perfil de lectura ya aplicado).
 - `informe.md`: fecha, commit de git, tiempo de cómputo, datos de la escena y de la cámara (fps real,
-  intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), vibración (modo y, por eje, aceleración,
+  intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), promedio de la señal en cada
+  exposición (exacto, y cuánto cambia respecto del promedio de 200 muestras), vibración (modo y, por eje, aceleración,
   velocidad y desplazamiento o ángulo RMS, porcentaje de la varianza bajo 1 Hz, movimiento y estela esperados
   en la imagen, comparados con lo simulado; el espectro; y la diferencia entre centro proyectado y medido),
   desenfoque (subinstantes por cuadro, puntos de control, estela y prueba de convergencia, también en lectura
@@ -120,6 +121,9 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
 5. **Obturador** (`sensor.py`, `lectura.py`). Cada línea acumula luz durante su ventana de exposición; en el
    modo global todas las líneas comparten la misma ventana de duración t_exp (ver 10).
    Sin movimiento, el factor de cada cuadro es el promedio de s(t) entre el inicio del cuadro y t_exp después.
+   El promedio es exacto: cada señal de `senal.py` tiene al lado su integral P(t) = ∫₀ᵗ s, y el promedio en
+   [a, b] es (P(b) − P(a))/(b − a) (teorema fundamental del cálculo). El informe dice cuántos píxeles cambian
+   respecto del método anterior (promedio de 200 muestras).
 6. **Tasa de cuadros inestable** (`sensor.py`). Cada intervalo entre cuadros es 1/fps, con fps elegido al azar
    de `fps_posibles` (igual probabilidad, independiente del intervalo anterior).
 7. **Sensor** (`sensor.py`). DN = 255 · min(1, ganancia · L · factor · t_exp / 255)^(1/γ), redondeado a 8 bits.
@@ -204,7 +208,7 @@ requirements.txt   paquetes de Python
 tunelocc/
   escena.py        túnel, luminaria e iluminancia
   camara.py        cámara pinhole, pose, proyección e imagen de luminancia (una pose o una por línea; marca)
-  senal.py         s(t): constante, parpadeo, rizado de 100 Hz
+  senal.py         s(t) y su integral P(t): constante, parpadeo, rizado de 100 Hz
   sensor.py        exposición, fps inestable, saturación, gamma y foto de 8 bits
   vibracion.py     vibración de la cámara (representación espectral, fasores por línea y modo giro)
   desenfoque.py    subinstantes de cada cuadro (y de cada línea) y movimiento dentro de la exposición
