@@ -50,10 +50,10 @@ Todas las variables están en el diccionario `CONFIG`, cada una con su unidad en
 | `luminaria` | posición `z` a lo largo del túnel [m], largo y ancho [m], flujo con s(t) = 1 [lm] |
 | `camara` | posición (x, y, z) [m], inclinación hacia arriba [grados], campo de visión horizontal [grados], resolución [px] |
 | `sensor` | tasas de cuadro posibles [cuadros/s], exposición [s], ganancia [DN/((cd/m²)·s)], gamma, semilla del sorteo de fps |
-| `senal` | forma de s(t): `constante`, `parpadeo` o `rizado`, y sus parámetros |
+| `senal` | forma de s(t): `constante`, `parpadeo` o `rizado`, y sus parámetros. Por defecto, rizado de 100 Hz (red de 50 Hz rectificada) con r = 0.05, una estimación con su fuente en el comentario |
 | `simulacion` | duración del video [s] y luz ambiente [cd/m²] |
 | `vibracion` | `modo`: `"vehiculo"` (LHD), `"pared"` (cámara fija a la roca) o `"ninguna"`. Vehículo: aceleración RMS de cada eje [rad/s² o m/s²], picos `f1_hz` y `f2_hz` [Hz] con su amortiguamiento, parte de la varianza en el segundo pico, caída bajo `f_caida_hz` [Hz] y banda [Hz]. Pared: velocidad RMS [m/s], velocidad de onda en la roca [m/s] y banda [Hz]. Comunes: separación entre frecuencias [Hz] y semilla |
-| `lectura` | cómo lee el sensor cada línea: `perfil` (`"personalizado"` o uno de `perfiles`, que fija resolución, fps posibles y lectura), `modo` (`"global"`, `"rodante"` o `"global_reset"`), `t_fila_s` [s] o `t_lectura_s` [s], `orientacion` (`"filas"` o `"columnas"`), `sentido` (`"directo"` o `"inverso"`), líneas leídas a la vez, líneas del sensor por línea de la imagen (binning o escalado), líneas extra leídas antes y después de la imagen (recorte), y el umbral [cd/m²] y la fracción que definen las zonas iluminadas. Los perfiles traen sus fuentes en comentarios |
+| `lectura` | cómo lee el sensor cada línea: `perfil` (`"personalizado"` o uno de `perfiles`, que fija resolución, fps posibles y lectura), `modo` (`"global"`, `"rodante"` o `"global_reset"`), `t_fila_s` [s] o `t_lectura_s` [s], `orientacion` (`"filas"` o `"columnas"`), `sentido` (`"directo"` o `"inverso"`), líneas leídas a la vez, líneas del sensor por línea de la imagen (binning o escalado), líneas extra leídas antes y después de la imagen (recorte), el umbral [cd/m²] y la fracción que definen las zonas iluminadas, y el mínimo [DN] de los píxeles con que se miden las franjas. Por defecto, el perfil `celular_1080p60`. Los perfiles traen sus fuentes en comentarios |
 | `desenfoque` | subinstantes por cuadro (`"auto"` o un número fijo), paso máximo de la imagen entre subinstantes [px], máximo de subinstantes y subinstantes de la referencia en la prueba de convergencia |
 | `computo` | cantidad de procesos (`"auto"` o un número), parte de la RAM que se puede usar, RAM por píxel de cada proceso [B/px] y filas por bloque al calcular la escena |
 | `salidas` | carpeta de resultados y carpeta del Escritorio de Windows |
@@ -80,6 +80,8 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
 - `lectura_sensor.png`: diagrama de tiempos de la lectura del sensor en dos cuadros seguidos (la ventana de
   exposición de cada línea, su lectura y el tiempo muerto), con s(t) encima. Fuera del modo global, abajo hay un
   recorte ampliado de las franjas y la luz relativa de cada línea medida en la imagen, con las líneas de la luminaria.
+  Con rizado, las franjas son débiles: abajo a la izquierda va el cuadro completo menos el mismo cuadro sin rizado
+  (en DN) y a la derecha la luz de cada línea con la sinusoide ajustada.
 - `parametros_usados.json`: copia exacta de la configuración usada en esa corrida (con el perfil de lectura ya aplicado).
 - `informe.md`: fecha, commit de git, tiempo de cómputo, datos de la escena y de la cámara (fps real,
   intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), vibración (modo y, por eje, aceleración,
@@ -87,9 +89,10 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
   en la imagen, comparados con lo simulado; el espectro; y la diferencia entre centro proyectado y medido),
   desenfoque (subinstantes por cuadro, puntos de control, estela y prueba de convergencia), lectura del sensor
   (perfil, modo, t_fila, t_lectura, tiempo muerto, exposición de cada línea, líneas que ocupan la luminaria y el
-  piso y las paredes iluminados, cuántas franjas caben en cada zona y el ancho de franja medido contra la teoría),
+  piso y las paredes iluminados, cuántas franjas caben en cada zona y el ancho de franja medido contra la teoría;
+  con rizado, también el contraste medido contra la teoría y cuántos DN cambian las franjas el cuadro),
   núcleos, RAM y procesos usados, modelos (con referencias y las estimaciones marcadas), limitaciones
-  y los datos que habría que pedir a Codelco para reemplazar el modelo de vibración por mediciones.
+  y los datos que habría que pedir a Codelco para reemplazar los modelos de vibración y de rizado por mediciones.
 
 Al final copia la carpeta a `carpeta_windows`. Si no puede, avisa y los resultados quedan igual en `salidas/`.
 Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
@@ -139,15 +142,24 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
     blanking vertical de un sensor CMOS. Con una señal cuadrada de frecuencia f, las franjas miden 1/(2·f·t_línea)
     líneas y cada borde es una rampa de t_exp/t_línea líneas. En los modos rodante y global reset se usa una sola
     pose por cuadro, la del centro de la ventana de captura (sin desenfoque por movimiento por ahora).
+    Con un rizado s(t) = 1 + r·sin(2πft), cada línea promedia s(t) en su exposición y las franjas son senoidales,
+    de ancho 1/(2·f·t_línea) líneas y contraste r·|sinc(f·t_exp)|, con sinc(x) = sin(πx)/(πx): se anulan si
+    t_exp es múltiplo de 1/f (por eso el antibanding de 50 Hz expone en múltiplos de 10 ms). Se miden ajustando al
+    perfil por línea una sinusoide de período libre (mínimos cuadrados, IEEE Std 1057; Händel, 2000), solo con
+    píxeles de al menos `dn_min_perfil` DN.
+
+11. **Rizado de la luminaria** (`senal.py`). La red de 50 Hz rectificada da 100 Hz. Por defecto r = 0.05 (5 % de
+    parpadeo), una estimación: IEEE Std 1789-2015 considera bajo riesgo hasta 8 % y sin efecto observable hasta
+    3.33 % a 100 Hz. No está medido en El Teniente.
 
 Las limitaciones de la versión con que se hizo cada corrida quedan escritas en su `informe.md`.
 
 ## Prueba de las franjas
 
-`python pruebas/franjas_1khz.py celular_1080p60` copia la configuración, cambia en memoria solo la señal
+`python pruebas/franjas_1khz.py` (o con el nombre de un perfil, por ejemplo `celular_1080p60`) copia la configuración, cambia en memoria solo la señal
 (onda cuadrada de 1 kHz), la exposición (1/8000 s) y la ganancia, calcula un cuadro con la cámara en reposo y
 compara el ancho de las franjas con 1/(2·f·t_línea) y la rampa del borde con t_exp/t_línea, con tolerancia de 2 %.
-Sin argumento usa la lectura de `configuracion.py`. Termina con código 0 si pasa, 1 si falla y 2 si no aplica
+Sin argumento usa la lectura de `configuracion.py` (por defecto, `celular_1080p60`). Termina con código 0 si pasa, 1 si falla y 2 si no aplica
 (por ejemplo, en modo global). Conviene repetirla después de cada cambio.
 
 ## Estructura
