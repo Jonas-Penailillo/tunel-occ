@@ -40,12 +40,18 @@ CONFIG = {
     },
     "sensor": {
         "fps_posibles": [59, 60],      # cuadros/s; cada intervalo se elige al azar entre estas tasas
-        "t_exp": 1 / 500,              # s, exposicion; no debe superar 1/max(fps_posibles). 1/500 s supone
-                                       # exposicion manual (como una app de OCC con Camera2). Con exposicion
+        "t_exp": 1 / 8000,             # s, exposicion; no debe superar 1/max(fps_posibles). La exposicion es un
+                                       # promedio movil de largo t_exp sobre s(t), con respuesta |sinc(f*t_exp)|:
+                                       # con 1/8000 s la atenuacion a 1 kHz es de un 2.5 % (|sinc(0.125)| = 0.974);
+                                       # con 2 ms cada fila mezclaria 4 chips y |sinc(2)| = 0. Exposicion corta con
+                                       # obturador rodante, como en Danakis et al. (2012),
+                                       # doi:10.1109/GLOCOMW.2012.6477759.
+                                       # Supone exposicion manual (como una app de OCC con Camera2). Con exposicion
                                        # automatica y antibanding de 50 Hz el celular usaria multiplos de 10 ms
                                        # y las franjas del rizado de 100 Hz desaparecerian (ESTIMACION)
-        "ganancia": 25000.0,           # DN/((cd/m^2)*s): DN = ganancia * L * factor * t_exp. Con 1/500 s da
-                                       # el mismo brillo que 3000 con 1/60 s (como subir el ISO)
+        "ganancia": 400000.0,          # DN/((cd/m^2)*s): DN = ganancia * L * factor * t_exp. Con 1/8000 s da
+                                       # el mismo brillo que 25000 con 1/500 s (como subir el ISO). Todavia sin
+                                       # unidades fisicas: se corrige en el paso de ruido
         "gamma": 2.2,                  # sin unidad; 1.0 = lineal, 2.2 = como una camara comun
         "semilla": 1,                  # sin unidad; misma semilla = mismos tiempos de cuadro
     },
@@ -131,17 +137,38 @@ CONFIG = {
         },
     },
     "senal": {
-        "tipo": "rizado",              # constante, parpadeo o rizado (ver senal.py)
+        "tipo": "ook_manchester",      # constante, parpadeo, rizado u ook_manchester (ver senal.py)
         # parametros segun el tipo:
         #   constante: ninguno ({})
         #   parpadeo:  f [Hz] y m [sin unidad]; s(t) va de 1 - m a 1 + m
         #   rizado:    f [Hz] y r [sin unidad]; s(t) va de 1 - r a 1 + r
-        # Rizado por defecto: red de 50 Hz rectificada => 100 Hz. r = 0.05 es un 5 % de parpadeo
-        # ((max - min)/(max + min)), una ESTIMACION para un driver LED razonable: IEEE 1789-2015 considera
-        # bajo riesgo hasta 0.08*f = 8 % y sin efecto observable hasta 0.0333*f = 3.33 % a 100 Hz; en
-        # ensayos de Cree (TEMPO) cerca de un cuarto de las luminarias LED no tenia rizado y un 69 % de las de
-        # 100 Hz quedaba bajo 20 %. No esta medido en El Teniente.
-        "parametros": {"f": 100.0, "r": 0.05},
+        #              (solo rizado, sin datos: "tipo": "rizado", "parametros": {"f": 100.0, "r": 0.05})
+        #   ook_manchester: los de abajo; s(t) = 1 + m*c(t) + r*sin(2*pi*f_rizado*t), c = +1 o -1 en cada chip
+        # Rizado: red de 50 Hz rectificada => 100 Hz. r = 0.05 es un 5 % de parpadeo ((max - min)/(max + min)),
+        # una ESTIMACION para un driver LED razonable: IEEE 1789-2015 considera bajo riesgo hasta 0.08*f = 8 % y
+        # sin efecto observable hasta 0.0333*f = 3.33 % a 100 Hz; en ensayos de Cree (TEMPO) cerca de un cuarto
+        # de las luminarias LED no tenia rizado y un 69 % de las de 100 Hz quedaba bajo 20 %. No esta medido en
+        # El Teniente.
+        # Datos: la tesis modula con un sumador en el driver de la luminaria (como Fredes Utreras 2025, tesis de
+        # magister, U. de Chile) y la luz del LED es aproximadamente proporcional a su corriente (Schubert 2006).
+        # Manchester con la convencion IEEE 802.3: un 0 es alto y despues bajo; un 1, bajo y despues alto.
+        # m + r no puede superar 1 (s(t) bajaria de 0): la simulacion se detiene.
+        "parametros": {
+            "tasa_bits": 1000.0,       # bit/s, R_b; cada bit dura 1/R_b y tiene dos chips de 1/(2*R_b)
+            "m": 0.5,                  # sin unidad, profundidad de modulacion de los datos: chips de 1 - m y 1 + m
+            "r": 0.05,                 # sin unidad, amplitud del rizado (ESTIMACION: se medira en la luminaria
+                                       # del laboratorio con un fotodiodo)
+            "f_rizado": 100.0,         # Hz, frecuencia del rizado (red de 50 Hz rectificada)
+            "bits": "",                # bits que se envian, como texto de 0 y 1 (los espacios se ignoran), por
+                                       # ejemplo "1011 0010"; vacio = n_bits al azar con la semilla
+            "n_bits": 1000,            # bits al azar cuando "bits" esta vacio
+            "semilla": 3,              # sin unidad; misma semilla = mismos bits al azar
+            "t_inicio_s": 1.0,         # s, instante en que empieza la transmision. La grabacion parte en t = 0:
+                                       # antes de t_inicio_s la luminaria esta encendida sin datos (1 + rizado).
+                                       # Negativo: la transmision empezo antes de grabar
+            "repetir": True,           # True: la secuencia de bits se repite sin fin; False: se envia una vez y
+                                       # despues la luminaria queda sin datos (1 + rizado)
+        },
     },
     "simulacion": {
         "duracion_s": 10.0,            # s, duracion del video

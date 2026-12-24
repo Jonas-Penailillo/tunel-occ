@@ -119,6 +119,23 @@ class Lectura:
         return errores
 
 
+def clasificar_bits(t_bits, T_b, t_cuadros, v0, v1):
+    """Donde cae cada bit [t, t + T_b] respecto de las ventanas de captura de los cuadros, [t_k + v0, t_k + v1]
+    (desde que parte la primera exposicion hasta que termina la ultima). Devuelve el cuadro en que se ve
+    (-1 si en ninguno) y el estado: "completo" (el bit entero cae en una ventana), "cortado" (solo una parte)
+    o "muerto" (cae entero en el tiempo muerto). La ventana se trata como continua: vale si t_exp es mayor que el
+    desfase entre lineas seguidas (si no, entre dos lineas hay instantes sin ninguna linea expuesta)."""
+    ini, fin = t_cuadros + v0, t_cuadros + v1
+    k = np.searchsorted(ini, t_bits, side="right") - 1           # ultimo cuadro cuya ventana parte antes del bit
+    kk = np.maximum(k, 0)
+    entero = (k >= 0) & (t_bits + T_b <= fin[kk])
+    toca_k = (k >= 0) & (t_bits < fin[kk])                        # el bit parte dentro de la ventana k
+    toca_sig = np.searchsorted(ini, t_bits + T_b) > k + 1         # la ventana siguiente parte antes de que termine
+    cuadro = np.where(toca_k, k, np.where(toca_sig, k + 1, -1))
+    estado = np.where(entero, "completo", np.where(toca_k | toca_sig, "cortado", "muerto"))
+    return cuadro, estado
+
+
 def zonas(L, en_lum, orientacion, umbral, fraccion):
     """Lineas que ocupa la luminaria y lineas de piso y paredes iluminados.
 

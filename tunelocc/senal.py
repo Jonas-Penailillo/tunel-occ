@@ -12,6 +12,8 @@ exacto (teorema fundamental del calculo):
 
     promedio = (P(a + d) - P(a)) / d
 """
+from functools import lru_cache
+
 import numpy as np
 
 
@@ -50,3 +52,70 @@ def rizado(t, f=100.0, r=0.1):
 def rizado_P(t, f=100.0, r=0.1):
     """P(t) = t + r * (1 - cos(2 pi f t)) / (2 pi f)."""
     return t + r * (1 - np.cos(2 * np.pi * f * t)) / (2 * np.pi * f)
+
+
+@lru_cache(maxsize=8)
+def secuencia(bits, n_bits, semilla):
+    """Bits que se envian: los del texto bits (solo 0 y 1; se ignoran espacios y saltos de linea) o, si esta
+    vacio, n_bits al azar con la semilla (0 o 1 con probabilidad 1/2, independientes). Solo lectura."""
+    texto = "".join(bits.split())
+    if set(texto) - {"0", "1"}:
+        raise ValueError("senal.parametros.bits solo puede tener 0, 1 y espacios")
+    b = np.array([int(x) for x in texto]) if texto else np.random.default_rng(semilla).integers(0, 2, n_bits)
+    if len(b) == 0:
+        raise ValueError("no hay bits que enviar: escribe bits o usa n_bits mayor que 0")
+    b.setflags(write=False)                                # el mismo arreglo se reutiliza: que nadie lo cambie
+    return b
+
+
+def _manchester(t, tasa_bits, bits, n_bits, semilla, t_inicio_s, repetir):
+    """Para cada instante t [s]: primer chip del bit en curso, c1 (+1 si el bit es 0, -1 si es 1: convencion
+    IEEE 802.3, un 0 es alto y despues bajo; 0 si no se transmite) y fraccion del bit transcurrida, phi (0 a 1)."""
+    b = secuencia(bits, n_bits, semilla)
+    x = (np.asarray(t, dtype=float) - t_inicio_s) * tasa_bits      # bits transcurridos desde el inicio
+    k = np.floor(x).astype(int)                                     # numero del bit en curso
+    activo = (k >= 0) & (repetir | (k < len(b)))                    # antes del inicio o al terminar: sin datos
+    c1 = np.where(activo, 1 - 2 * b[k % len(b)], 0)
+    return c1, x - k
+
+
+def ook_manchester(t, tasa_bits, m, r, f_rizado, bits, n_bits, semilla, t_inicio_s, repetir):
+    """Datos OOK con codificacion Manchester sumados al rizado: s = 1 + m*c(t) + r*sin(2 pi f_rizado t),
+    con c = +1 o -1 en cada chip (medio bit) y c = 0 sin transmision (ver configuracion.py)."""
+    c1, phi = _manchester(t, tasa_bits, bits, n_bits, semilla, t_inicio_s, repetir)
+    return rizado(t, f_rizado, r) + m * c1 * np.where(phi < 0.5, 1, -1)
+
+
+def ook_manchester_P(t, tasa_bits, m, r, f_rizado, bits, n_bits, semilla, t_inicio_s, repetir):
+    """P(t) = t + m*C(t) + r*(1 - cos(2 pi f_rizado t))/(2 pi f_rizado). Dentro de un bit de duracion T_b, la
+    integral de c es un triangulo, C = T_b*c1*min(phi, 1 - phi), que vuelve a 0 al final del bit (Manchester
+    no tiene componente continua): no hace falta sumar los bits anteriores."""
+    c1, phi = _manchester(t, tasa_bits, bits, n_bits, semilla, t_inicio_s, repetir)
+    return rizado_P(t, f_rizado, r) + m * c1 * np.minimum(phi, 1 - phi) / tasa_bits
+
+
+def integral_desde_bits(a, d, t_bits, bits, tasa_bits, m, r, f_rizado):
+    """Integral de s(t) en [a, a + d] [s] calculada directo desde una lista de bits (inicio t_bits [s] y
+    valor), sin usar P: d + m * (suma de los chips: largo de su cruce con la ventana * su valor) + integral
+    del rizado. Sirve para comprobar ook_manchester_P con los bits de bits_enviados.csv. Forma de a."""
+    T_c = 0.5 / tasa_bits                                          # s, duracion de un chip
+    ini_c = np.concatenate([t_bits, t_bits + T_c])                 # inicio de cada chip
+    val = np.concatenate([1 - 2 * bits, 2 * bits - 1])             # un 0 parte alto (+1), un 1 parte bajo (-1)
+    a = np.asarray(a, dtype=float)
+    b = a + d
+    cruce = np.clip(np.minimum(b[..., None], ini_c + T_c) - np.maximum(a[..., None], ini_c), 0, None)
+    w = 2 * np.pi * f_rizado
+    return d + m * (cruce * val).sum(axis=-1) + r * (np.cos(w * a) - np.cos(w * b)) / w
+
+
+def zona_ieee1789(mod_pct, f):
+    """Zona de IEEE Std 1789-2015 de un parpadeo de mod_pct [%] = 100*(max - min)/(max + min) a f [Hz].
+    Sin efecto observable: Mod% <= 0.0333*f entre 90 y 3000 Hz (sin limite sobre 3000 Hz); bajo riesgo:
+    Mod% <= 0.08*f entre 90 y 1250 Hz (sin limite sobre 1250 Hz). Bajo 90 Hz no se evalua."""
+    if f < 90:
+        return "bajo 90 Hz: no se evalúa"
+    if f > 3000 or mod_pct <= 0.0333 * f:
+        return "sin efecto observable"
+    if f > 1250 or mod_pct <= 0.08 * f:
+        return "bajo riesgo"
+    return "sobre bajo riesgo"

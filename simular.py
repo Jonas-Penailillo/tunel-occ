@@ -8,6 +8,7 @@ En una carpeta nueva (salidas/AAAA-MM-DD_HHMMSS) guarda:
     movimiento_luminaria.png        cuanto se mueve la luminaria en la imagen y su estela
     espectro_vibracion.png          espectro de la vibracion usada (solo si hay vibracion)
     lectura_sensor.png              diagrama de tiempos de la lectura del sensor y franjas en la imagen
+    bits_enviados.csv, datos_ook.png  bits enviados y figura de los datos (solo con senal ook_manchester)
     parametros_usados.json          copia exacta de la configuracion
     informe.md                      resumen de la corrida
 y copia esa carpeta a Windows (carpeta_windows en configuracion.py).
@@ -33,8 +34,10 @@ from tunelocc import (Tunel, Luminaria, Camara, Vibracion, imagen_luminancia, ce
 from tunelocc.camara import punto_visible_mas_cercano, puntos_vistos
 from tunelocc.vibracion import COMPONENTES, GIROS, welch, PosesPorLinea
 from tunelocc import gelatina
-from tunelocc.figuras import figura_cuadro, figura_movimiento, figura_espectro, figura_lectura, figura_gelatina
-from tunelocc.lectura import Lectura, aplicar_perfil, zonas, perfil_por_linea, medir_franjas, ajustar_seno
+from tunelocc.figuras import (figura_cuadro, figura_movimiento, figura_espectro, figura_lectura, figura_gelatina,
+                              figura_datos)
+from tunelocc.lectura import (Lectura, aplicar_perfil, zonas, perfil_por_linea, medir_franjas, ajustar_seno,
+                              clasificar_bits)
 
 inicio = time.time()
 c = aplicar_perfil(CONFIG)                       # un perfil de lectura fija resolucion, fps y lectura
@@ -48,6 +51,11 @@ lec = Lectura(lcfg, c["camara"]["ancho_px"], c["camara"]["alto_px"])
 errores = lec.verificar(1 / max(sen["fps_posibles"]), sen["t_exp"])
 if errores:
     raise SystemExit("No se puede simular esta lectura del sensor:\n- " + "\n- ".join(errores))
+es_ook = c["senal"]["tipo"] == "ook_manchester"
+p_sen = c["senal"]["parametros"]
+if es_ook and p_sen["m"] + p_sen["r"] > 1:
+    raise SystemExit(f"m + r = {p_sen['m'] + p_sen['r']:g} supera 1: s(t) bajaria de 0 y un LED no emite luz negativa. "
+                     "El recorte en 0 no esta implementado (la integral exacta deja de ser simple): baja m o r.")
 
 # 1. carpeta nueva para esta corrida
 nombre = datetime.now().strftime("%Y-%m-%d_%H%M%S")
@@ -138,15 +146,39 @@ if not lineal:
 else:
     tareas = [(t_cuadros[k], n_sub[k]) for k in range(n)]  # cada proceso calcula las poses de sus lineas
 
+# 5b. datos (OOK Manchester): bits enviados dentro del video y donde cae cada uno respecto de la lectura
+k_d = None                                                # cuadro con mas bits completos en la captura
+if es_ook:
+    b_sec = senal.secuencia(p_sen["bits"], p_sen["n_bits"], p_sen["semilla"])   # una secuencia
+    T_b = 1 / p_sen["tasa_bits"]                          # s, duracion de un bit
+    # bits que estan en el aire durante el video: desde el que esta en curso en t = 0 (si la transmision empezo
+    # antes de grabar) hasta el ultimo que parte antes de duracion_s; con repetir = False, solo los de una secuencia
+    i0 = max(0, int(np.floor(-p_sen["t_inicio_s"] * p_sen["tasa_bits"])))
+    i1 = int(np.ceil((c["simulacion"]["duracion_s"] - p_sen["t_inicio_s"]) * p_sen["tasa_bits"] - 1e-9))
+    if not p_sen["repetir"]:
+        i1 = min(i1, len(b_sec))                          # una sola vez
+    i_bit = np.arange(i0, max(i0, i1))
+    n_env = len(i_bit)
+    t_bits = p_sen["t_inicio_s"] + i_bit * T_b            # s, inicio de cada bit enviado
+    bits_env = b_sec[i_bit % len(b_sec)]
+    v0, v1 = ini_s.min(), (ini_s + dur_s).max()           # ventana de captura del cuadro, desde t_k [s]
+    cuadro_bit, estado = clasificar_bits(t_bits, T_b, t_cuadros, v0, v1)
+    filas_csv = [f"{j},{j // len(b_sec)},{j % len(b_sec)},{t:.9f},{v},{k},{e}"
+                 for j, t, v, k, e in zip(i_bit, t_bits, bits_env, cuadro_bit, estado)]
+    (carpeta / "bits_enviados.csv").write_text("indice,repeticion,posicion,t_inicio_s,bit,cuadro,estado\n"
+                                               + "".join(f + "\n" for f in filas_csv), encoding="utf-8")
+    if (estado == "completo").any():
+        k_d = int(np.bincount(cuadro_bit[estado == "completo"]).argmax())   # el primero si empatan
+
 # 6. video cuadro a cuadro (se escribe de a uno para no llenar la memoria)
 n_proc, nucleos, ram = paralelo.cantidad_de_procesos(c["computo"], cam.ancho_px * cam.alto_px, n)
 k_max, k_min = int(np.argmax(factores)), int(np.argmin(factores))
 guardar = {k_max, k_min}                                  # cuadros que se guardan para figuras y pruebas
-k_f = 0                                                   # cuadro en que se miden las franjas y la gelatina
-if lineal:
-    guardar.add(k_f)
 marca = c["marca"]
 prueba_gelatina = (vib.modo == "giro" and marca["activa"] and lineal and lec.orientacion == "filas")
+# cuadro en que se miden las franjas y la gelatina: el 0, o con datos el de mas bits (salvo en la prueba de gelatina)
+k_f = k_d if (k_d is not None and not prueba_gelatina) else 0
+guardar |= {k_f} | ({k_d} if k_d is not None else set())
 fasores = dif_fasores = None
 if vib.activa:
     # la camara se mueve: escena completa en cada subinstante, repartida entre procesos
@@ -268,7 +300,7 @@ elif not vib.activa:
     # referencia: el mismo cuadro con s = 1 (misma exposicion de cada linea)
     ref_f = sensor.foto(L, lec.forma(lec.duracion_relativa(sen["t_exp"])), sen["t_exp"], sen["ganancia"], sen["gamma"])
 if lineal:
-    perfil, _ = perfil_por_linea(fotos[k_f], ref_f, lec.orientacion, sen["gamma"], dn_min=lcfg["dn_min_perfil"])
+    perfil, utiles_f = perfil_por_linea(fotos[k_f], ref_f, lec.orientacion, sen["gamma"], dn_min=lcfg["dn_min_perfil"])
     if lec.modo == "rodante" and f_senal:
         medicion = ajustar_seno(perfil) if es_rizado else medir_franjas(perfil)
         if es_rizado and medicion is not None and medicion["contraste"] < 1e-6:
@@ -307,6 +339,21 @@ for k in np.argsort(dF)[-cambio["cuadros"]:]:
     cambio["px"] += int((d > 0).sum())
     cambio["dn"] = max(cambio["dn"], int(d.max()))
 
+# 8e. datos: luz de cada linea del cuadro k_d medida en la imagen contra la esperada, calculada directo desde los
+#     bits de bits_enviados.csv (sin la integral P); solo si k_d es el cuadro en que se midio el perfil
+esperada = err_datos = None
+if es_ook and k_d is not None and k_d == k_f and perfil is not None:
+    t_kd = t_cuadros[k_d]
+    cerca = (t_bits + T_b > t_kd + v0) & (t_bits < t_kd + v1)            # bits que tocan la captura del cuadro
+    I_bits = senal.integral_desde_bits(t_kd + ini_s, dur_s, t_bits[cerca], bits_env[cerca], p_sen["tasa_bits"],
+                                       p_sen["m"], p_sen["r"], p_sen["f_rizado"])   # integral en cada ventana
+    esperada = I_bits.sum(axis=1) / dur_s.sum(axis=1)    # relativa a s = 1, como el perfil
+    dif_P = float(np.abs(esperada - F_lineas[k_d] / lec.duracion_relativa(sen["t_exp"])).max())   # contra P
+    error_d = np.where(np.isfinite(perfil), perfil - esperada, np.nan)   # NaN en lineas sin pixeles utiles
+    err_datos = float(np.sqrt(np.nanmean(error_d ** 2)))
+    j_peor = int(np.nanargmax(np.abs(error_d)))           # linea con el mayor error
+    px_peor = int(utiles_f.sum(axis=1)[j_peor])           # sus pixeles utiles
+
 # 9. figuras y copia de los parametros
 figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen,
               carpeta / "como_se_genera_un_cuadro.png", fotos, vib.activa)
@@ -315,7 +362,11 @@ if con_espectro:
     figura_espectro(vib, espectro_medido, carpeta / "espectro_vibracion.png", welch_info=welch_info)
 if gel is not None:
     figura_gelatina(gel, vib.omega, marca, carpeta / "gelatina.png")
-figura_lectura(lec, t_cuadros, sen["t_exp"], s, fotos[k_f] if lec.modo != "global" else fotos[k_max], perfil,
+if k_d is not None:
+    figura_datos(s, t_cuadros, k_d, v0, v1, t_bits, bits_env, estado, T_b, fotos[k_d],
+                 perfil if esperada is not None else None, esperada, err_datos, lec, sen["t_exp"],
+                 carpeta / "datos_ook.png")
+figura_lectura(lec, t_cuadros[min(k_f, n - 2):], sen["t_exp"], s, fotos[k_f] if lec.modo != "global" else fotos[k_max], perfil,
                medicion, ancho_teo, rampa_teo if rampa_aplica else None, lcfg["perfil"], zona_lum,
                carpeta / "lectura_sensor.png", ref=ref_f, contraste_teo=contraste_teo)
 with open(carpeta / "parametros_usados.json", "w", encoding="utf-8") as fh:
@@ -408,7 +459,7 @@ Valores RMS de cada eje según el espectro (en la serie simulada, la aceleració
 
 Efecto en la imagen de cada eje por separado. Sensibilidad: cuánto se mueve el punto en la imagen por cada grado o
 milímetro de ese eje (calculada proyectando el punto con la cámara desplazada). Movimiento RMS = sensibilidad · q_RMS;
-estela esperada dentro de una exposición = sensibilidad · v_RMS · t_exp, con t_exp = {t_exp * 1e3:.2f} ms. Para cabeceo y
+estela esperada dentro de una exposición = sensibilidad · v_RMS · t_exp, con t_exp = {t_exp * 1e3:.3f} ms. Para cabeceo y
 guiñada cerca del centro de la imagen, la sensibilidad es f_px = {cam.focal_px:.0f} px/rad = {np.radians(cam.focal_px):.1f} px/°,
 y la estela queda f_px · ω_RMS · t_exp. Punto más cercano: el píxel (fila {px_cerca[0]}, col {px_cerca[1]}), a Z = {z_cerca:.2f} m.
 
@@ -535,7 +586,15 @@ if con_espectro:
      Proceedings of the IEEE 66(1):51-83. https://doi.org/10.1109/PROC.1978.10837"""
 archivos = ("video.mp4, tiempos_cuadros.csv, como_se_genera_un_cuadro.png, movimiento_luminaria.png, "
             + ("espectro_vibracion.png, " if con_espectro else "") + "lectura_sensor.png, "
-            + ("gelatina.png, " if gel is not None else "") + "parametros_usados.json, informe.md")
+            + ("gelatina.png, " if gel is not None else "")
+            + ("bits_enviados.csv, " if es_ook else "") + ("datos_ook.png, " if k_d is not None else "")
+            + "parametros_usados.json, informe.md")
+texto_lim_datos = ("" if not es_ook else """
+Datos: el driver sigue la señal sin retardo ni filtrado (bordes instantáneos; un driver real tiene un ancho de banda
+finito que redondea los bordes de los chips) y la luz es proporcional a la corriente (sin la caída de eficiencia del LED
+a corriente alta). Datos y rizado se suman sin interactuar. Si m + r > 1 la simulación se detiene en vez de recortar s(t)
+en 0. Los bits al azar son equiprobables e independientes; no hay encabezado ni sincronización de trama (paso 8). El
+parpadeo se evalúa por componentes, no sobre la forma de onda completa.""")
 
 # textos de la lectura del sensor
 unidad = "filas" if lec.orientacion == "filas" else "columnas"
@@ -618,6 +677,8 @@ elif lec.modo == "global_reset" and f_senal:
                     "no hay franjas de ancho fijo, y su contraste cae a lo largo del cuadro.")
 elif lec.modo == "global":
     texto_zonas += "\n- Modo global: todas las líneas se exponen juntas y no hay franjas."
+elif es_ook:
+    texto_zonas += "\n- Señal de datos: el ancho de los chips y la luz por línea están en la sección Datos."
 else:
     texto_zonas += "\n- La señal no es periódica: no se calcula ancho de franja."
 if es_rizado:
@@ -630,6 +691,38 @@ if es_rizado:
     - IEEE Std 1789-2015, Recommended Practices for Modulating Current in High-Brightness LEDs for Mitigating
       Health Risks to Viewers.
     - Cree, Flicker happens. But does it have to?: https://www.mouser.com/applications/flicker-happens-lighting/"""
+elif es_ook:
+    modelo_senal = f"""11. Datos de la luminaria: OOK con codificación Manchester sumado al rizado de la red,
+    s(t) = 1 + m·c(t) + r·sin(2π·f_r·t), con c(t) = ±1 en cada chip (medio bit), c = 0 sin transmisión, R_b = {p_sen['tasa_bits']:g} bit/s,
+    m = {p_sen['m']:g}, r = {p_sen['r']:g} (ESTIMACIÓN: se medirá en la luminaria del laboratorio con un fotodiodo) y f_r = {p_sen['f_rizado']:g} Hz.
+    Por qué una suma: la tesis modula con un sumador en el driver de la luminaria (como Fredes Utreras 2025) y la luz
+    de un LED es aproximadamente proporcional a su corriente (Schubert 2006); el rizado de 100 Hz es el doble de la
+    frecuencia de la red de 50 Hz (IEEE 1789-2015). Con m + r ≤ 1, s(t) nunca baja de 0.
+    Manchester, convención IEEE 802.3: un 0 es alto y después bajo, un 1 es bajo y después alto (alto = 1 + m).
+    Integral exacta: cada bit tiene media 0, así que dentro del bit la integral de c es un triángulo,
+    C(t) = T_b·c₁·min(φ, 1 − φ) (c₁ el primer chip, φ la fracción del bit transcurrida), que vuelve a 0 al final
+    de cada bit: P(t) = t + m·C(t) + r·(1 − cos 2πf_r·t)/(2πf_r), sin sumar los bits anteriores.
+    Exposición: es un promedio móvil de largo t_exp sobre s(t), cuya respuesta en frecuencia es |sinc(f·t_exp)|;
+    por eso la exposición es corta, como en la recepción con obturador rodante de Danakis et al. (2012).
+    Parpadeo: porcentaje de modulación Mod% = 100·(máx − mín)/(máx + mín), comparado con los umbrales de IEEE 1789-2015
+    (bajo riesgo: Mod% ≤ 0.08·f entre 90 y 1250 Hz, sin límite sobre 1250 Hz; sin efecto observable: Mod% ≤ 0.0333·f
+    entre 90 y 3000 Hz, sin límite sobre 3000 Hz). Los umbrales se confirmaron en fuentes secundarias (DOE, Brodrick
+    2015; Miller y Lehman 2015; Lehman y Wilkins 2014), no en el texto de la norma, que es de pago.
+    Referencias:
+    - IEEE Std 802.3, Ethernet (código Manchester de 10 Mb/s).
+    - Fredes Utreras, C. F. (2025). Design and implementation of a methodology to characterize indoor visible light
+      communication channels. Tesis de Magíster, Universidad de Chile. https://repositorio.uchile.cl/handle/2250/210057
+    - Schubert, E. F. (2006). Light-Emitting Diodes, 2.ª ed. Cambridge University Press. https://doi.org/10.1017/CBO9780511790546
+    - Danakis, C., Afgani, M., Povey, G., Underwood, I. y Haas, H. (2012). Using a CMOS camera sensor for visible light
+      communication. IEEE Globecom Workshops, 1244-1248. https://doi.org/10.1109/GLOCOMW.2012.6477759
+    - IEEE Std 1789-2015, Recommended Practices for Modulating Current in High-Brightness LEDs for Mitigating Health
+      Risks to Viewers. https://doi.org/10.1109/IEEESTD.2015.7118618
+    - Lehman, B. y Wilkins, A. J. (2014). Designing to mitigate effects of flicker in LED lighting. IEEE Power Electronics
+      Magazine 1(3):18-26. https://doi.org/10.1109/MPEL.2014.2330442
+    - Brodrick, J. (2015). Brodrick on new recommended practice for LED flicker (DOE):
+      https://www.lightnowblog.com/2015/08/brodrick-on-new-recommended-practice-for-led-flicker/
+    - Miller, N. y Lehman, B. (2015). Flicker: understanding the new IEEE recommended practice (DOE, LightFair 2015):
+      https://www.energy.gov/sites/prod/files/2015/05/f22/miller+lehman_flicker_lightfair2015.pdf"""
 else:
     modelo_senal = ""
 modelo_obturador = ("5. Obturador global: todos los píxeles se exponen a la vez y acumulan luz durante t_exp (ver 9 y 10)."
@@ -681,6 +774,75 @@ velocidad angular RMS del espectro y t_lectura = {t_l * 1e3:.3f} ms:
 - Guiñada, {w_gu:.3g} rad/s: las líneas verticales se inclinan f·ω·t_lectura ≈ {cam.focal_px * w_gu * t_l:.2f} px RMS de arriba a abajo.
 - Cabeceo, {w_ca:.3g} rad/s: la imagen se estira o encoge en altura f·ω·t_lectura ≈ {cam.focal_px * w_ca * t_l:.2f} px RMS."""
 
+if es_ook:
+    R_b, m_d, r_d, t_exp = p_sen["tasa_bits"], p_sen["m"], p_sen["r"], sen["t_exp"]
+    P_ext = P(np.array([0.0, c["simulacion"]["duracion_s"]]))
+    media_s = (P_ext[1] - P_ext[0]) / c["simulacion"]["duracion_s"]     # exacta, con la integral
+    t_cap, T_med = v1 - v0, float(np.diff(t_cuadros).mean())    # s, ventana de captura y periodo medio
+    esp = dict(completo=max(0.0, t_cap - T_b) / T_med, muerto=max(0.0, T_med - t_cap - T_b) / T_med)
+    esp["cortado"] = 1 - esp["completo"] - esp["muerto"]
+    cuenta = {e: int((estado == e).sum()) for e in ("completo", "cortado", "muerto")}
+    pct = lambda x: 100 * x / max(n_env, 1)
+    origen = (f'los de configuracion.py ("{p_sen["bits"]}")' if "".join(p_sen["bits"].split())
+              else f"{p_sen['n_bits']} al azar con semilla {p_sen['semilla']}")
+    t_l = lec.t_linea_imagen
+    inicio_tx = (f"La transmisión empieza en t = {p_sen['t_inicio_s']:g} s; antes la luminaria está encendida sin datos "
+                 "(s = 1 + rizado)." if p_sen["t_inicio_s"] >= 0 else
+                 f"La transmisión empezó {-p_sen['t_inicio_s']:g} s antes de grabar (t_inicio_s negativo).")
+    filas_1789 = []
+    for nombre_c, f_c, mod in ((f"Datos, a la frecuencia de bits (patrón 000… o 111…)", R_b, 100 * m_d),
+                               (f"Datos, patrón 0101… (fundamental R_b/2, la más baja de Manchester)", R_b / 2, 100 * m_d),
+                               ("Rizado", p_sen["f_rizado"], 100 * r_d)):
+        lim_b = "no se evalúa" if f_c < 90 else f"{0.08 * f_c:.3g} %" if f_c <= 1250 else "sin límite"
+        lim_n = "no se evalúa" if f_c < 90 else f"{0.0333 * f_c:.3g} %" if f_c <= 3000 else "sin límite"
+        filas_1789.append(f"| {nombre_c} | {f_c:g} Hz | {mod:.1f} % | {lim_b} | {lim_n} | {senal.zona_ieee1789(mod, f_c)} |")
+    if k_d is None:
+        texto_cuadro_d = "- Ningún bit cae completo en la captura de un cuadro: no hay figura de los datos."
+    elif err_datos is None:
+        texto_cuadro_d = f"- Cuadro {k_d}: sin medición de la luz por línea (modo global, o el cuadro de la prueba de gelatina es otro)."
+    else:
+        texto_cuadro_d = f"""- Cuadro {k_d} (el de más bits completos en la captura). Luz esperada en cada {unidad[:-1]}: calculada directo desde los bits
+  de `bits_enviados.csv` (largo del cruce de cada chip con la ventana de la línea, más el rizado), sin la integral P;
+  coincide con la del simulador (con P) hasta {dif_P:.1e}.
+- Luz por {unidad[:-1]} medida en la imagen (luz lineal dividida por la del mismo cuadro con s = 1) contra la esperada: error RMS
+  {100 * err_datos:.3f} % de la luz con s = 1, en {int(np.isfinite(perfil).sum())} {unidad} con píxeles de al menos {lcfg['dn_min_perfil']} DN. El mayor error es
+  {100 * error_d[j_peor]:+.2f} % en la {unidad[:-1]} {j_peor}, que tiene {px_peor} píxeles útiles: sin ruido, el redondeo a 8 bits no se
+  promedia, y las {unidad} con pocos píxeles cerca de {lcfg['dn_min_perfil']} DN pesan más en el RMS. Mide lo que pierde la imagen
+  de 8 bits (gamma, redondeo y saturación){' y el movimiento dentro de la exposición (N = ' + str(int(n_sub[k_d])) + ' subinstantes)' if n_sub[k_d] > 1 else ''}."""
+    texto_datos = f"""- Bits: {origen}; {len(b_sec)} bits por secuencia, {'repetida sin fin' if p_sen['repetir'] else 'enviada una sola vez'}. {inicio_tx}
+  Bits enviados dentro del video: {n_env} (en `bits_enviados.csv`, con el cuadro en que se ve cada uno y su estado).
+- Codificación Manchester, convención IEEE 802.3: un 0 es alto y después bajo (bajada en la mitad del bit); un 1, bajo y
+  después alto. Alto = 1 + m, bajo = 1 − m, más el rizado. El receptor del paso 8 debe usar la misma convención.
+- s(t) va de {1 - m_d - r_d:.2f} a {1 + m_d + r_d:.2f}: no baja de 0, no hay recorte. Media de s en el video, exacta con la integral:
+  {media_s:.6f} (Manchester no tiene componente continua: el brillo medio no cambia cuando empiezan los datos).
+- En la imagen: un bit dura {T_b * 1e3:g} ms = {T_b / t_l:.1f} {unidad} y un chip (medio bit) {T_b / (2 * t_l):.1f} {unidad}; cada borde es una
+  rampa de t_exp/t_línea = {t_exp / t_l:.1f} {unidad}. La luminaria ocupa {lineas_lum} {unidad}{', menos que un chip: los datos se leen en el piso y las paredes' if lineas_lum < T_b / (2 * t_l) else ''}
+  ({lineas_ilum} {unidad} iluminadas).
+- Atenuación por la exposición: |sinc(f·t_exp)| = {abs(np.sinc(R_b * t_exp)):.3f} a la frecuencia de bits ({R_b:g} Hz) y {abs(np.sinc(R_b / 2 * t_exp)):.3f} a
+  R_b/2 (con t_exp = {t_exp * 1e3:.3f} ms; con 2 ms cada fila mezclaría 4 chips y |sinc(2)| = 0).
+- Dónde cae cada bit. Ventana de captura de un cuadro (de la primera exposición que parte a la última que termina):
+  t_captura = {t_cap * 1e3:.3f} ms; período medio {T_med * 1e3:.3f} ms. Aquí el tiempo muerto es T − t_captura, el tiempo sin ninguna
+  línea expuesta; en Lectura del sensor es T − t_lectura, entre lecturas (diferencia t_captura − t_lectura = {1e3 * (t_cap - lec.t_lectura):.3f} ms).
+  - Completos en la captura de un cuadro: {cuenta['completo']} ({pct(cuenta['completo']):.1f} %); esperado (t_captura − T_b)/T = {100 * esp['completo']:.1f} %.
+  - Cortados por el borde de la captura: {cuenta['cortado']} ({pct(cuenta['cortado']):.1f} %); esperado {100 * esp['cortado']:.1f} %.
+  - En el tiempo muerto: {cuenta['muerto']} ({pct(cuenta['muerto']):.1f} %); esperado (T − t_captura − T_b)/T = {100 * esp['muerto']:.1f} %.
+  (Lo esperado supone que el inicio de los bits cae al azar respecto de los cuadros.)
+{texto_cuadro_d}
+
+Parpadeo según IEEE Std 1789-2015 (Mod% = 100·(máx − mín)/(máx + mín), cada componente por separado):
+
+| Componente | f | Mod% | bajo riesgo hasta | sin efecto observable hasta | zona |
+|---|---|---|---|---|---|
+{chr(10).join(filas_1789)}
+
+Los umbrales vienen de fuentes secundarias (ver Modelos usados, 11). La norma define Mod% para una onda periódica; los
+datos no lo son, así que se evalúan en la frecuencia de bits, como se pidió, y en R_b/2, la frecuencia fundamental más
+baja que puede tener una señal Manchester (patrón 0101…).
+
+![Datos OOK Manchester](datos_ook.png)"""
+else:
+    texto_datos = "La señal no lleva datos (tipo distinto de ook_manchester)."
+
 informe = f"""# Informe de simulación tunel-occ
 
 - Fecha: {datetime.now():%Y-%m-%d %H:%M:%S}
@@ -697,7 +859,7 @@ informe = f"""# Informe de simulación tunel-occ
 - Duración pedida: {c['simulacion']['duracion_s']} s; cuadros generados: {len(t_cuadros)}.
 - Tasa de cuadros: posibles {sen['fps_posibles']}; promedio real {fps_real:.3f} fps.
 - Intervalos entre cuadros: mínimo {dt.min():.3f} ms, máximo {dt.max():.3f} ms; cantidad por tasa: {n_por_fps}.
-- Exposición {sen['t_exp'] * 1e3:.2f} ms, ganancia {sen['ganancia']}, gamma {sen['gamma']}.
+- Exposición {sen['t_exp'] * 1e3:.3f} ms, ganancia {sen['ganancia']}, gamma {sen['gamma']}.
 - Píxeles saturados en el cuadro más brillante: {saturados:.2f} %.
 - Señal de la luminaria: {c['senal']['tipo']} {c['senal']['parametros']}.
 
@@ -720,6 +882,9 @@ Zonas de la imagen (cámara en reposo) y franjas:
 {texto_zonas}
 
 ![Lectura del sensor](lectura_sensor.png)
+
+## Datos (OOK Manchester)
+{texto_datos}
 
 ## Vibración de la cámara
 {texto_vibracion}
@@ -872,6 +1037,8 @@ del sensor, el redondeo a 8 bits no se promedia en zonas uniformes y deja un err
 y el contraste medidos. Una exposición que no es múltiplo de 10 ms supone exposición manual (como una app de OCC);
 con exposición automática y antibanding de 50 Hz, un celular usaría múltiplos de 10 ms y las franjas de 100 Hz
 desaparecerían.
+Ganancia: todavía no tiene unidades físicas (es un factor que lleva luminancia por tiempo a DN); se corrige en el paso
+de ruido.{texto_lim_datos}
 
 ## Datos para pedir a Codelco
 Para reemplazar estos modelos por mediciones (pasos futuros):

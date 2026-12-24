@@ -31,7 +31,7 @@ Para volver a los valores guardados en git: `git checkout -- configuracion.py`.
 Con vibración, la cámara también se mueve dentro de la exposición: cada cuadro se calcula en varios
 subinstantes (desenfoque por movimiento), la escena se recalcula completa en cada uno y los cuadros
 se reparten entre varios procesos. Con obturador rodante o global reset, cada línea usa además la pose de
-su propia ventana de exposición (efecto gelatina); con los valores por defecto (exposición de 2 ms) la corrida
+su propia ventana de exposición (efecto gelatina); con exposiciones cortas (2 ms o menos) la corrida
 tarda casi lo mismo que con una pose por cuadro, y con exposiciones largas (1/60 s) unas 4 veces más. Con `"procesos": "auto"`, la cantidad se ajusta al PC: no más que los núcleos
 disponibles y no más de los que caben en `fraccion_ram` de la RAM disponible. Con `"modo": "ninguna"`
 (o todas las amplitudes en 0), la escena se calcula una sola vez y la corrida es más rápida.
@@ -53,7 +53,7 @@ Todas las variables están en el diccionario `CONFIG`, cada una con su unidad en
 | `marca` | línea vertical pintada en una pared para medir el efecto gelatina: `activa` (apagada por defecto, así el video normal no cambia), pared (`"derecha"` o `"izquierda"`), posición `z_m` [m], ancho [m] y reflectancia; y los criterios de la prueba: tolerancia de la pendiente (1 %) y error RMS máximo [px] |
 | `camara` | posición (x, y, z) [m], inclinación hacia arriba [grados], campo de visión horizontal [grados], resolución [px] |
 | `sensor` | tasas de cuadro posibles [cuadros/s], exposición [s], ganancia [DN/((cd/m²)·s)], gamma, semilla del sorteo de fps |
-| `senal` | forma de s(t): `constante`, `parpadeo` o `rizado`, y sus parámetros. Por defecto, rizado de 100 Hz (red de 50 Hz rectificada) con r = 0.05, una estimación con su fuente en el comentario |
+| `senal` | forma de s(t): `constante`, `parpadeo`, `rizado` u `ook_manchester`, y sus parámetros. Por defecto, `ook_manchester`: datos OOK con codificación Manchester sumados al rizado de 100 Hz, con tasa de bits [bit/s], profundidad m, amplitud del rizado r (estimación) y su frecuencia [Hz]; los bits que se envían (`bits`, un texto de 0 y 1; vacío = `n_bits` al azar con `semilla`); el instante en que empieza la transmisión (`t_inicio_s` [s]; la grabación parte en t = 0 y antes la luminaria está encendida sin datos); y si la secuencia se repite sin fin o se envía una vez (`repetir`). Si m + r > 1, `simular.py` se detiene |
 | `simulacion` | duración del video [s] y luz ambiente [cd/m²] |
 | `vibracion` | `modo`: `"vehiculo"` (LHD), `"pared"` (cámara fija a la roca), `"giro"` (prueba sin azar: paneo con velocidad angular constante `omega_rad_s` [rad/s] en torno al eje vertical de la cámara) o `"ninguna"`. Vehículo: aceleración RMS de cada eje [rad/s² o m/s²], picos `f1_hz` y `f2_hz` [Hz] con su amortiguamiento, parte de la varianza en el segundo pico, caída bajo `f_caida_hz` [Hz] y banda [Hz]. Pared: velocidad RMS [m/s], velocidad de onda en la roca [m/s] y banda [Hz]. Comunes: separación entre frecuencias [Hz], semilla y largo de los trozos de Welch [s] (`welch_segmento_s`) |
 | `lectura` | cómo lee el sensor cada línea: `perfil` (`"personalizado"` o uno de `perfiles`, que fija resolución, fps posibles y lectura), `modo` (`"global"`, `"rodante"` o `"global_reset"`), `t_fila_s` [s] o `t_lectura_s` [s], `orientacion` (`"filas"` o `"columnas"`), `sentido` (`"directo"` o `"inverso"`), líneas leídas a la vez, líneas del sensor por línea de la imagen (binning o escalado), líneas extra leídas antes y después de la imagen (recorte), el umbral [cd/m²] y la fracción que definen las zonas iluminadas, y el mínimo [DN] de los píxeles con que se miden las franjas. Por defecto, el perfil `celular_1080p60`. Los perfiles traen sus fuentes en comentarios |
@@ -88,6 +88,14 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
   (en DN) y a la derecha la luz de cada línea con la sinusoide ajustada.
 - `gelatina.png` (solo en modo `"giro"` con la marca activa): la marca en reposo y en el cuadro 0, y su
   corrimiento fila por fila, medido en la imagen y exacto.
+- `bits_enviados.csv` (solo con `ook_manchester`): una fila por bit enviado dentro del video, con `indice`,
+  `repeticion` y `posicion` en la secuencia, `t_inicio_s` (instante en que empieza el bit), `bit`, `cuadro` (en que
+  cuadro se ve; -1 si en ninguno) y `estado`: `completo` (el bit entero cae en la ventana de captura de un cuadro),
+  `cortado` (solo una parte) o `muerto` (cae en el tiempo muerto, sin ninguna línea expuesta). Los bits van desde el
+  que está en el aire en t = 0 (si `t_inicio_s` es negativo, la transmisión empezó antes de grabar).
+- `datos_ook.png` (solo con `ook_manchester`): s(t) en el período de un cuadro con los bits, los chips, la captura y
+  el tiempo muerto; un recorte del cuadro con los bits al costado (negro: completo; gris: cortado); la luz por fila
+  medida contra la esperada (calculada directo desde los bits del csv), con el error RMS; y una barra de tiempo con los bits completos en la captura de un cuadro, cortados por su borde o en el tiempo muerto.
 - `parametros_usados.json`: copia exacta de la configuración usada en esa corrida (con el perfil de lectura ya aplicado).
 - `informe.md`: fecha, commit de git, tiempo de cómputo, datos de la escena y de la cámara (fps real,
   intervalos, píxeles que ven la luminaria, porcentaje de píxeles saturados), promedio de la señal en cada
@@ -100,7 +108,9 @@ Cada corrida crea una carpeta nueva `salidas/AAAA-MM-DD_HHMMSS/` con:
   (perfil, modo, t_fila, t_lectura, tiempo muerto, exposición de cada línea, cómo se calcula la pose de cada
   línea y su diferencia con la suma directa, líneas que ocupan la luminaria y el
   piso y las paredes iluminados, cuántas franjas caben en cada zona y el ancho de franja medido contra la teoría;
-  con rizado, también el contraste medido contra la teoría y cuántos DN cambian las franjas el cuadro),
+  con rizado, también el contraste medido contra la teoría y cuántos DN cambian las franjas el cuadro), datos
+  (convención Manchester, media de s, ancho de bit y de chip en filas, atenuación por la exposición, bits completos en la captura,
+  cortados y en el tiempo muerto contra lo esperado, error RMS de la luz por fila y zona de parpadeo según IEEE 1789),
   núcleos, RAM y procesos usados, modelos (con referencias y las estimaciones marcadas), limitaciones
   y los datos que habría que pedir a Codelco para reemplazar los modelos de vibración y de rizado por mediciones.
 
@@ -171,9 +181,16 @@ Git no guarda `salidas/`: los resultados se regeneran corriendo de nuevo.
     perfil por línea una sinusoide de período libre (mínimos cuadrados, IEEE Std 1057; Händel, 2000), solo con
     píxeles de al menos `dn_min_perfil` DN.
 
-11. **Rizado de la luminaria** (`senal.py`). La red de 50 Hz rectificada da 100 Hz. Por defecto r = 0.05 (5 % de
+11. **Rizado y datos de la luminaria** (`senal.py`). La red de 50 Hz rectificada da 100 Hz. Por defecto r = 0.05 (5 % de
     parpadeo), una estimación: IEEE Std 1789-2015 considera bajo riesgo hasta 8 % y sin efecto observable hasta
     3.33 % a 100 Hz. No está medido en El Teniente.
+    Datos OOK con codificación Manchester sumados al rizado: s(t) = 1 + m·c(t) + r·sin(2π·f_r·t), con c = ±1 en cada
+    chip (medio bit). La tesis modula con un sumador en el driver (como Fredes Utreras, 2025) y la luz del LED es
+    aproximadamente proporcional a la corriente (Schubert, 2006). Convención IEEE 802.3: un 0 es alto y después bajo,
+    un 1 bajo y después alto. Cada bit tiene media 0, así que la integral de c dentro del bit es un triángulo,
+    T_b·c₁·min(φ, 1 − φ), y la integral P(t) es exacta sin sumar los bits anteriores. La exposición es un promedio
+    móvil de largo t_exp, con respuesta |sinc(f·t_exp)|: por eso la exposición por defecto es 1/8000 s (con 2 ms cada
+    fila mezclaría 4 chips), como en la recepción con obturador rodante de Danakis et al. (2012).
 
 Las limitaciones de la versión con que se hizo cada corrida quedan escritas en su `informe.md`.
 
@@ -199,6 +216,20 @@ Termina con código 0 si pasa, 1 si falla y 2 si no aplica (modo distinto de rod
 Para verlo en una corrida completa: en `configuracion.py`, `vibracion.modo = "giro"`, `marca.activa = True` y
 `duracion_s` = 1.0; el informe trae la comparación y la figura `gelatina.png`.
 
+## Comprobar los datos
+
+Con `vibracion.modo = "ninguna"` y `duracion_s` = 2.0 la corrida tarda unos segundos:
+1. Con `m` = 0, `tiempos_cuadros.csv` y `video.mp4` son idénticos a los de `"tipo": "rizado"` con `{"f": 100.0, "r": 0.05}`
+   (comparar con `cmp`). Lo mismo con `t_inicio_s` mayor que la duración (no se envía ningún bit).
+2. Con `bits` = `"1"` (y `repetir` = True) la luz es una onda cuadrada de 1 kHz: en `datos_ook.png` las franjas miden
+   50 filas.
+3. Con `bits` = `"1011 0010"` y `repetir` = False, `bits_enviados.csv` tiene 8 filas y en `datos_ook.png` la señal
+   vuelve a 1 + rizado después del último bit.
+4. En el informe, los bits completos en la captura, cortados y en el tiempo muerto coinciden con lo esperado
+   (a menos de un punto porcentual con 10 s de video) y la media de s es 1.000000.
+5. En el informe, la luz esperada calculada desde los bits del csv coincide con la de la integral P (diferencia del
+   orden de 1e-11, el redondeo de restar dos valores de P cercanos).
+
 ## Estructura
 
 ```
@@ -208,15 +239,17 @@ requirements.txt   paquetes de Python
 tunelocc/
   escena.py        túnel, luminaria e iluminancia
   camara.py        cámara pinhole, pose, proyección e imagen de luminancia (una pose o una por línea; marca)
-  senal.py         s(t) y su integral P(t): constante, parpadeo, rizado de 100 Hz
+  senal.py         s(t) y su integral P(t): constante, parpadeo, rizado de 100 Hz y datos OOK Manchester;
+                   zona de parpadeo de IEEE 1789
   sensor.py        exposición, fps inestable, saturación, gamma y foto de 8 bits
   vibracion.py     vibración de la cámara (representación espectral, fasores por línea y modo giro)
   desenfoque.py    subinstantes de cada cuadro (y de cada línea) y movimiento dentro de la exposición
   paralelo.py      cálculo de los cuadros en varios procesos, según núcleos y RAM
-  lectura.py       lectura del sensor: perfiles, ventana de cada línea, tiempo muerto y medición de franjas
+  lectura.py       lectura del sensor: perfiles, ventana de cada línea, tiempo muerto, medición de franjas y
+                   dónde cae cada bit (lectura, cortado o tiempo muerto)
   gelatina.py      efecto gelatina: centro de la marca medido en cada fila y solución exacta (pinhole)
   figuras.py       figura explicativa de 4 paneles, movimiento de la luminaria, espectro de la vibración,
-                   diagrama de tiempos de la lectura y efecto gelatina
+                   diagrama de tiempos de la lectura, efecto gelatina y datos OOK
 pruebas/
   franjas_1khz.py  prueba del obturador rodante con una luminaria a 1 kHz
   gelatina.py      prueba del efecto gelatina con un paneo de velocidad constante

@@ -15,6 +15,9 @@ figura_espectro: espectro de la vibracion usada (aceleracion, velocidad y despla
 
 figura_lectura: diagrama de tiempos de la lectura del sensor en dos cuadros seguidos, y las
   franjas que deja en la imagen (recorte ampliado y perfil por linea).
+
+figura_datos: datos OOK Manchester en un cuadro: s(t) con bits y chips, recorte del cuadro con los bits
+  al costado, luz por linea medida contra la esperada, y que bits caen en la captura o en el tiempo muerto.
 """
 import numpy as np
 import matplotlib
@@ -101,7 +104,7 @@ def figura_cuadro(L, en_lum, cam, tunel, lum, s, t_cuadros, factores, sen, ruta,
     ax.set_xlabel("tiempo [s]"); ax.set_ylabel("factor de intensidad")
     ax.set_ylim(0, 2.1); ax.grid(alpha=0.3); ax.legend(fontsize=8, frameon=False, loc="upper right")
     ax.spines[["top", "right"]].set_visible(False)
-    ax.set_title(f"3. Exposición de {sen['t_exp'] * 1e3:.1f} ms por cuadro; fps real promedio {fps_real:.2f}\n"
+    ax.set_title(f"3. Exposición de {sen['t_exp'] * 1e3:.3g} ms por cuadro; fps real promedio {fps_real:.2f}\n"
                  f"(intervalos entre {dt.min():.2f} y {dt.max():.2f} ms)", fontsize=10, loc="left")
 
     # 4. cuadros resultantes
@@ -337,7 +340,8 @@ def figura_lectura(lec, t_cuadros, t_exp, s, foto, perfil, medicion, ancho_teo, 
         sel = zona[0] if lec.orientacion == "filas" else zona[1]
         ax_p.axvspan(sel.start, sel.stop - 1, color=GRIS, alpha=0.12, lw=0, label="zona del recorte")
         ax_p.axvspan(zona_lum[0], zona_lum[1], color=NAR, alpha=0.35, lw=0, label="líneas de la luminaria")
-        texto = "No hay franjas medibles."
+        texto = ("No hay franjas medibles." if ancho_teo else
+                 "La señal no tiene una frecuencia fija: no se mide un ancho de franja.")
         if medicion is not None:
             ax_p.axhline(medicion["medio"], color=GRIS, lw=0.8, ls="--", label="nivel medio")
             ax_p.plot(medicion["cruces"], np.full(len(medicion["cruces"]), medicion["medio"]), "o", color=NAR,
@@ -398,5 +402,116 @@ def figura_gelatina(gel, omega, marca, ruta):
     ax.spines[["top", "right"]].set_visible(False)
     fig.text(0.02, -0.02, "Línea naranja sobre los recortes: centro de la marca medido en cada fila (centroide de cuánto "
              "la marca oscurece la fila).", fontsize=9, color=GRIS)
+    fig.savefig(ruta, dpi=110, bbox_inches="tight")
+    plt.close(fig)
+
+
+def figura_datos(s, t_cuadros, k, v0, v1, t_bits, bits, estado, T_b, foto, perfil, esperada, err, lec, t_exp, ruta):
+    """Datos OOK Manchester en el cuadro k, en 4 paneles.
+
+    v0, v1: inicio de la primera exposicion y fin de la ultima, desde t_k [s] (ventana de captura).
+    t_bits, bits, estado: inicio [s], valor y estado ("completo", "cortado" o "muerto") de cada bit enviado.
+    perfil, esperada: luz relativa a s = 1 de cada linea, medida en la imagen y esperada (None si no hay).
+    Un bit se rotula donde cae su centro: si el centro queda fuera del panel, solo se marca su borde.
+    """
+    t_k = t_cuadros[k]
+    T = t_cuadros[k + 1] - t_k if k + 1 < len(t_cuadros) else float(np.diff(t_cuadros).mean())
+    ms = lambda t: (t - t_k) * 1e3                       # ms desde el inicio del cuadro k
+    unidad = "fila" if lec.orientacion == "filas" else "columna"
+    COLOR = {"completo": AZUL, "cortado": "#9cc3f0", "muerto": "#c8c8c8"}   # completo, en parte, nada
+    NOMBRE = {"completo": "completo en la captura", "cortado": "cortado por el borde de la captura",
+              "muerto": "en el tiempo muerto"}
+    fig = plt.figure(figsize=(13, 13))
+    gs = fig.add_gridspec(3, 2, height_ratios=[1.2, 3.0, 1.0], width_ratios=[1, 1.5], hspace=0.45, wspace=0.2,
+                          top=0.91)
+    ax1, ax4 = fig.add_subplot(gs[0, :]), fig.add_subplot(gs[2, :])
+    ax2 = fig.add_subplot(gs[1, 0])
+    ax3 = fig.add_subplot(gs[1, 1], sharey=ax2)
+    fig.suptitle(f"Datos OOK Manchester en el cuadro {k} (t = {t_k:.4f} s)", fontsize=14, weight="bold",
+                 x=0.02, ha="left")
+
+    # 1. s(t) en el periodo del cuadro, con bits, chips, captura y tiempo muerto
+    tt = np.linspace(t_k, t_k + T, 8000)
+    ax1.axvspan(ms(t_k + v0), ms(t_k + v1), color=AZUL, alpha=0.10, lw=0, label="captura (alguna línea expuesta)")
+    ax1.axvspan(ms(t_k + v1), ms(t_k + T + v0), color=GRIS, alpha=0.18, lw=0,
+                label="tiempo muerto (ninguna línea expuesta)")
+    ax1.plot(ms(tt), s(tt), color=NAR, lw=1.2, label="s(t)")
+    en = (t_bits + T_b > t_k) & (t_bits < t_k + T)       # bits que tocan el periodo
+    for i, (t0, v, e) in enumerate(zip(t_bits[en], bits[en], estado[en])):
+        ax1.axvline(ms(t0), color=GRIS, lw=0.7, label="borde de bit" if i == 0 else None)
+        ax1.axvline(ms(t0 + T_b / 2), color=GRIS, lw=0.6, ls=":", label="borde entre chips" if i == 0 else None)
+        if 0 <= t0 + T_b / 2 - t_k <= T:                  # rotulo solo si el centro del bit esta en el panel
+            ax1.text(ms(t0 + T_b / 2), 1.03, str(v), transform=ax1.get_xaxis_transform(), ha="center", fontsize=8,
+                     color="black" if e == "completo" else "#999999")
+    ax1.set_xlim(0, T * 1e3)
+    ax1.set_xlabel("tiempo desde el inicio del cuadro [ms]")
+    ax1.set_ylabel("s(t)")
+    ax1.set_title("1. Señal de la luminaria en el período del cuadro. Manchester IEEE 802.3: 0 = alto y bajo, 1 = bajo y "
+                  "alto.\nBits arriba (negro: completo en la captura; gris: no)", fontsize=10, loc="left", pad=16)
+    ax1.legend(fontsize=8, frameon=False, loc="upper left", bbox_to_anchor=(0.0, -0.25), ncol=5)
+    ax1.spines[["top", "right"]].set_visible(False)
+
+    # 2. recorte del cuadro: todas las lineas y la franja de columnas con mas luz util; bits al costado
+    img = foto if lec.orientacion == "filas" else foto.T
+    _, cols = _recorte_util(img, img.shape[0], 240)
+    ax2.imshow(img[:, cols], cmap="gray", vmin=0, vmax=255, interpolation="nearest", aspect="auto")
+    ax2.set_xticks([])
+    ax2.set_ylabel(f"{unidad} de la imagen")
+    ax2.set_title(f"2. Recorte del cuadro {k} ({'columnas' if unidad == 'fila' else 'filas'} {cols.start} a "
+                  f"{cols.stop - 1}) y bits\n(negro: completo en la captura; gris: cortado por el borde)", fontsize=10, loc="left")
+    ini, dur = lec.ventanas(t_exp)
+    cen = (ini + dur / 2).mean(axis=1)                    # centro de la exposicion de cada linea, desde t_k [s]
+    if np.ptp(cen) > 0:                                   # con lectura por lineas: linea donde cae cada instante
+        o = np.argsort(cen)
+        linea = lambda t: float(np.interp(t - t_k, cen[o], o.astype(float)))
+        dentro = lambda t: cen.min() <= t - t_k <= cen.max()     # el instante cae en alguna linea
+        al_lado = ax2.get_yaxis_transform()               # x en fraccion del panel, y en lineas
+        vis = (t_bits + T_b > t_k + cen.min()) & (t_bits < t_k + cen.max())
+        for t0, v, e in zip(t_bits[vis], bits[vis], estado[vis]):
+            for borde in (t0, t0 + T_b):                  # marca de cada borde que cae en la imagen
+                if dentro(borde):
+                    ax2.plot([1.0, 1.07], [linea(borde)] * 2, color=GRIS, lw=0.8, transform=al_lado, clip_on=False)
+            if dentro(t0 + T_b / 2):                      # rotulo en el centro del bit
+                ax2.text(1.035, linea(t0 + T_b / 2), str(v), transform=al_lado, ha="center", va="center",
+                         fontsize=9, color="black" if e == "completo" else "#999999")
+
+    # 3. luz por linea medida en la imagen y esperada desde los bits
+    if perfil is None:
+        ax3.text(0.02, 0.5, "Sin medición por línea en este cuadro (modo global, o el cuadro de la\n"
+                 "prueba de gelatina es otro).", fontsize=10, transform=ax3.transAxes)
+    else:
+        lineas = np.arange(len(perfil))
+        ax3.plot(esperada, lineas, color=NAR, lw=1.0, label="esperada, calculada desde los bits de bits_enviados.csv")
+        ax3.plot(perfil, lineas, ".", color=AZUL, ms=3, zorder=3,
+                 label="medida en la imagen (luz lineal / mismo cuadro con s = 1)")
+        ax3.set_title(f"3. Luz por {unidad}: error RMS {100 * err:.3f} % de la luz con s = 1\n"
+                      f"({int(np.isfinite(perfil).sum())} {unidad}s con píxeles útiles)", fontsize=10, loc="left")
+        ax3.legend(fontsize=8, frameon=False, loc="upper left", bbox_to_anchor=(0.0, -0.08), ncol=1)
+    ax3.set_xlabel("luz relativa a s = 1")
+    plt.setp(ax3.get_yticklabels(), visible=False)
+    ax3.spines[["top", "right"]].set_visible(False)
+
+    # 4. barra de tiempo de tres cuadros: cada bit segun donde cae
+    t_fin = t_cuadros[k + 3] if k + 3 < len(t_cuadros) else t_k + 3 * T
+    ver = (t_bits + T_b > t_k) & (t_bits < t_fin)
+    for t0, v, e in zip(t_bits[ver], bits[ver], estado[ver]):
+        ax4.barh(0, T_b * 1e3, left=ms(t0), height=0.8, color=COLOR[e], edgecolor="white", lw=0.6)
+        ax4.text(ms(t0 + T_b / 2), 0, str(v), ha="center", va="center", fontsize=7,
+                 color="white" if e == "completo" else "black")
+    for j in range(k, min(k + 3, len(t_cuadros))):
+        ax4.barh(1, (v1 - v0) * 1e3, left=ms(t_cuadros[j] + v0), height=0.5, color=AZUL, alpha=0.12,
+                 edgecolor=AZUL, lw=0.8)
+        ax4.text(ms(t_cuadros[j] + v0) + 0.3, 1, f"captura del cuadro {j}", va="center", fontsize=8)
+    for e in COLOR:
+        ax4.barh(0, 0, color=COLOR[e], label=f"bit {NOMBRE[e]}")
+    ax4.set_yticks([0, 1], ["bits", "captura"])
+    ax4.set_xlim(0, ms(t_fin))
+    ax4.set_xlabel("tiempo desde el inicio del cuadro k [ms]")
+    cuenta = {e: int((estado == e).sum()) for e in COLOR}
+    ax4.set_title(f"4. Qué bits caen en la captura. En todo el video: {len(estado)} bits enviados, "
+                  f"{cuenta['completo']} completos, {cuenta['cortado']} cortados por el borde, "
+                  f"{cuenta['muerto']} en el tiempo muerto", fontsize=10, loc="left")
+    ax4.legend(fontsize=8, frameon=False, loc="upper left", bbox_to_anchor=(0.0, -0.45), ncol=3)
+    ax4.spines[["top", "right"]].set_visible(False)
     fig.savefig(ruta, dpi=110, bbox_inches="tight")
     plt.close(fig)
