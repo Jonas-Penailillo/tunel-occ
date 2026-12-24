@@ -178,7 +178,7 @@ CONFIG = {
         },
     },
     "simulacion": {
-        "duracion_s": 10.0,            # s, duracion del video
+        "duracion_s": 30.0,            # s, duracion del video
         "l_ambiente": 0.05,            # cd/m^2, luz de rebotes (aproximada, uniforme, cambia con s(t))
     },
     "vibracion": {
