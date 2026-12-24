@@ -18,7 +18,11 @@ figura_lectura: diagrama de tiempos de la lectura del sensor en dos cuadros segu
 
 figura_datos: datos OOK Manchester en un cuadro: s(t) con bits y chips, recorte del cuadro con los bits
   al costado, luz por linea medida contra la esperada, y que bits caen en la captura o en el tiempo muerto.
+
+figura_trama: la trama del mensaje y que bits de cada repeticion se ven enteros.
 """
+from itertools import groupby
+
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
@@ -514,4 +518,43 @@ def figura_datos(s, t_cuadros, k, v0, v1, t_bits, bits, estado, T_b, foto, perfi
     ax4.legend(fontsize=8, frameon=False, loc="upper left", bbox_to_anchor=(0.0, -0.45), ncol=3)
     ax4.spines[["top", "right"]].set_visible(False)
     fig.savefig(ruta, dpi=110, bbox_inches="tight")
+    plt.close(fig)
+
+
+def figura_trama(texto, parte, vistos, n_rep, T_b, ruta):
+    """Trama del mensaje (arriba) y que bits de cada repeticion se ven enteros (abajo).
+
+    parte: parte de la trama de cada bit (trama.partes); vistos: repeticiones x bits, True si el bit se ve entero.
+    n_rep: repeticiones que hacen falta para ver el mensaje completo (None si el video no alcanza).
+    """
+    COLOR = {"preludio": NAR, "largo": GRIS, "letra": AZUL, "control": VERDE}
+    n = min(len(vistos), max(n_rep or 0, 4), 8)           # repeticiones que se dibujan
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(13, 2.2 + 0.4 * n), sharex=True, height_ratios=[1, 0.8 * n + 0.8])
+    inicio = 0
+    for nombre, grupo in groupby(parte):                  # un rectangulo por parte
+        tipo, _, numero = nombre.partition(" ")
+        largo = len(list(grupo))
+        ax1.barh(0, largo, left=inicio, height=1, color=COLOR[tipo], edgecolor="white", lw=1.5)
+        rotulo = texto[int(numero) - 1].replace(" ", "␣") if numero else nombre
+        if largo / len(parte) > 0.007 * len(rotulo):      # se escribe solo si cabe
+            ax1.text(inicio + largo / 2, 0, rotulo, ha="center", va="center", color="white", fontsize=9, weight="bold")
+        inicio += largo
+    ax1.set_title(f"1. La trama: {len(parte)} bits, {len(parte) * T_b * 1e3:g} ms. Preludio, largo, texto (8 bits por "
+                  "letra) y control", fontsize=10, loc="left")
+    ax1.axis("off")
+
+    filas = np.vstack([vistos[:n], vistos[:n].any(axis=0)])   # la ultima fila junta las anteriores
+    for y, fila in enumerate(filas):
+        ax2.broken_barh([(x, 1) for x in np.flatnonzero(fila)], (y - 0.4, 0.8), color=AZUL if y < n else VERDE)
+        ax2.broken_barh([(x, 1) for x in np.flatnonzero(~fila)], (y - 0.4, 0.8), color="#dddddd")
+    ax2.set_yticks(range(n + 1), [f"repetición {i + 1}" for i in range(n)] + [f"las {n} juntas"])
+    ax2.set_ylim(n + 0.5, -0.5)
+    ax2.set_xlim(0, len(parte))
+    ax2.set_xlabel("bit de la trama")
+    ax2.set_title("2. Bits que se ven enteros en algún cuadro (color) y bits que se pierden en el tiempo muerto o en un "
+                  "borde (gris)", fontsize=10, loc="left")
+    ax2.spines[["top", "right", "left"]].set_visible(False)
+    ax2.tick_params(axis="y", length=0)
+    fig.tight_layout()
+    fig.savefig(ruta, dpi=110)
     plt.close(fig)

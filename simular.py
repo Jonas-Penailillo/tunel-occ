@@ -9,6 +9,7 @@ En una carpeta nueva (salidas/AAAA-MM-DD_HHMMSS) guarda:
     espectro_vibracion.png          espectro de la vibracion usada (solo si hay vibracion)
     lectura_sensor.png              diagrama de tiempos de la lectura del sensor y franjas en la imagen
     bits_enviados.csv, datos_ook.png  bits enviados y figura de los datos (solo con senal ook_manchester)
+    trama.png                       el mensaje enviado y que alcanza a ver la camara (solo si hay senal.texto)
     parametros_usados.json          copia exacta de la configuracion
     informe.md                      resumen de la corrida
 y copia esa carpeta a Windows (carpeta_windows en configuracion.py).
@@ -33,9 +34,9 @@ from tunelocc import (Tunel, Luminaria, Camara, Vibracion, imagen_luminancia, ce
                       senal, sensor, paralelo, desenfoque)
 from tunelocc.camara import punto_visible_mas_cercano, puntos_vistos
 from tunelocc.vibracion import COMPONENTES, GIROS, welch, PosesPorLinea
-from tunelocc import gelatina
+from tunelocc import gelatina, trama
 from tunelocc.figuras import (figura_cuadro, figura_movimiento, figura_espectro, figura_lectura, figura_gelatina,
-                              figura_datos)
+                              figura_datos, figura_trama)
 from tunelocc.lectura import (Lectura, aplicar_perfil, zonas, perfil_por_linea, medir_franjas, ajustar_seno,
                               clasificar_bits)
 
@@ -56,6 +57,10 @@ p_sen = c["senal"]["parametros"]
 if es_ook and p_sen["m"] + p_sen["r"] > 1:
     raise SystemExit(f"m + r = {p_sen['m'] + p_sen['r']:g} supera 1: s(t) bajaria de 0 y un LED no emite luz negativa. "
                      "El recorte en 0 no esta implementado (la integral exacta deja de ser simple): baja m o r.")
+texto = c["senal"]["texto"] if es_ook else ""     # mensaje; vacio = sin mensaje
+preludio = "".join(c["senal"]["preludio"].split())    # bits conocidos del inicio, sin espacios
+if texto:                                        # la trama del mensaje reemplaza a los bits de configuracion.py
+    p_sen["bits"] = trama.armar(texto, preludio)
 
 # 1. carpeta nueva para esta corrida
 nombre = datetime.now().strftime("%Y-%m-%d_%H%M%S")
@@ -163,12 +168,21 @@ if es_ook:
     bits_env = b_sec[i_bit % len(b_sec)]
     v0, v1 = ini_s.min(), (ini_s + dur_s).max()           # ventana de captura del cuadro, desde t_k [s]
     cuadro_bit, estado = clasificar_bits(t_bits, T_b, t_cuadros, v0, v1)
-    filas_csv = [f"{j},{j // len(b_sec)},{j % len(b_sec)},{t:.9f},{v},{k},{e}"
+    parte = trama.partes(texto, preludio) if texto else [""] * len(b_sec)   # parte de la trama de cada bit
+    filas_csv = [f"{j},{j // len(b_sec)},{j % len(b_sec)},{t:.9f},{v},{k},{e},{parte[j % len(b_sec)]}"
                  for j, t, v, k, e in zip(i_bit, t_bits, bits_env, cuadro_bit, estado)]
-    (carpeta / "bits_enviados.csv").write_text("indice,repeticion,posicion,t_inicio_s,bit,cuadro,estado\n"
+    (carpeta / "bits_enviados.csv").write_text("indice,repeticion,posicion,t_inicio_s,bit,cuadro,estado,parte\n"
                                                + "".join(f + "\n" for f in filas_csv), encoding="utf-8")
     if (estado == "completo").any():
         k_d = int(np.bincount(cuadro_bit[estado == "completo"]).argmax())   # el primero si empatan
+
+# 5c. mensaje: que bits de cada repeticion de la trama se ven enteros y cuantas repeticiones hacen falta
+if texto and n_env:
+    rep = i_bit // len(b_sec) - i_bit[0] // len(b_sec)    # repeticion de cada bit, desde 0
+    vistos = np.zeros((rep[-1] + 1, len(b_sec)), bool)    # una fila por repeticion, una columna por bit de la trama
+    vistos[rep, i_bit % len(b_sec)] = estado == "completo"
+    juntas = np.logical_or.accumulate(vistos[:, len(preludio):]).all(axis=1)   # True desde que ya se vieron todos
+    n_rep = int(juntas.argmax()) + 1 if juntas.any() else None                 # repeticiones que hacen falta
 
 # 6. video cuadro a cuadro (se escribe de a uno para no llenar la memoria)
 n_proc, nucleos, ram = paralelo.cantidad_de_procesos(c["computo"], cam.ancho_px * cam.alto_px, n)
@@ -366,6 +380,8 @@ if k_d is not None:
     figura_datos(s, t_cuadros, k_d, v0, v1, t_bits, bits_env, estado, T_b, fotos[k_d],
                  perfil if esperada is not None else None, esperada, err_datos, lec, sen["t_exp"],
                  carpeta / "datos_ook.png")
+if texto and n_env:
+    figura_trama(texto, parte, vistos, n_rep, T_b, carpeta / "trama.png")
 figura_lectura(lec, t_cuadros[min(k_f, n - 2):], sen["t_exp"], s, fotos[k_f] if lec.modo != "global" else fotos[k_max], perfil,
                medicion, ancho_teo, rampa_teo if rampa_aplica else None, lcfg["perfil"], zona_lum,
                carpeta / "lectura_sensor.png", ref=ref_f, contraste_teo=contraste_teo)
@@ -588,12 +604,16 @@ archivos = ("video.mp4, tiempos_cuadros.csv, como_se_genera_un_cuadro.png, movim
             + ("espectro_vibracion.png, " if con_espectro else "") + "lectura_sensor.png, "
             + ("gelatina.png, " if gel is not None else "")
             + ("bits_enviados.csv, " if es_ook else "") + ("datos_ook.png, " if k_d is not None else "")
+            + ("trama.png, " if texto and n_env else "")
             + "parametros_usados.json, informe.md")
 texto_lim_datos = ("" if not es_ook else """
 Datos: el driver sigue la señal sin retardo ni filtrado (bordes instantáneos; un driver real tiene un ancho de banda
 finito que redondea los bordes de los chips) y la luz es proporcional a la corriente (sin la caída de eficiencia del LED
 a corriente alta). Datos y rizado se suman sin interactuar. Si m + r > 1 la simulación se detiene en vez de recortar s(t)
-en 0. Los bits al azar son equiprobables e independientes; no hay encabezado ni sincronización de trama (paso 8). El
+en 0. """ + ("El preludio y el control ya van en la luz, pero todavía no hay un receptor que los busque en la imagen (paso 4g);\n"
+             "el control detecta errores, no los corrige." if texto else
+             "Los bits al azar son equiprobables e independientes; no hay encabezado ni sincronización de trama.")
+    + """ El
 parpadeo se evalúa por componentes, no sobre la forma de onda completa.""")
 
 # textos de la lectura del sensor
@@ -783,7 +803,8 @@ if es_ook:
     esp["cortado"] = 1 - esp["completo"] - esp["muerto"]
     cuenta = {e: int((estado == e).sum()) for e in ("completo", "cortado", "muerto")}
     pct = lambda x: 100 * x / max(n_env, 1)
-    origen = (f'los de configuracion.py ("{p_sen["bits"]}")' if "".join(p_sen["bits"].split())
+    origen = (f'la trama del mensaje "{texto}" (ver Mensaje)' if texto
+              else f'los de configuracion.py ("{p_sen["bits"]}")' if "".join(p_sen["bits"].split())
               else f"{p_sen['n_bits']} al azar con semilla {p_sen['semilla']}")
     t_l = lec.t_linea_imagen
     inicio_tx = (f"La transmisión empieza en t = {p_sen['t_inicio_s']:g} s; antes la luminaria está encendida sin datos "
@@ -812,7 +833,7 @@ if es_ook:
     texto_datos = f"""- Bits: {origen}; {len(b_sec)} bits por secuencia, {'repetida sin fin' if p_sen['repetir'] else 'enviada una sola vez'}. {inicio_tx}
   Bits enviados dentro del video: {n_env} (en `bits_enviados.csv`, con el cuadro en que se ve cada uno y su estado).
 - Codificación Manchester, convención IEEE 802.3: un 0 es alto y después bajo (bajada en la mitad del bit); un 1, bajo y
-  después alto. Alto = 1 + m, bajo = 1 − m, más el rizado. El receptor del paso 8 debe usar la misma convención.
+  después alto. Alto = 1 + m, bajo = 1 − m, más el rizado. El receptor (paso 4g) debe usar la misma convención.
 - s(t) va de {1 - m_d - r_d:.2f} a {1 + m_d + r_d:.2f}: no baja de 0, no hay recorte. Media de s en el video, exacta con la integral:
   {media_s:.6f} (Manchester no tiene componente continua: el brillo medio no cambia cuando empiezan los datos).
 - En la imagen: un bit dura {T_b * 1e3:g} ms = {T_b / t_l:.1f} {unidad} y un chip (medio bit) {T_b / (2 * t_l):.1f} {unidad}; cada borde es una
@@ -842,6 +863,48 @@ baja que puede tener una señal Manchester (patrón 0101…).
 ![Datos OOK Manchester](datos_ook.png)"""
 else:
     texto_datos = "La señal no lleva datos (tipo distinto de ook_manchester)."
+
+texto_mensaje, modelo_trama = "No se envía un mensaje: senal.texto está vacío o no hay datos dentro del video.", ""
+if texto and n_env:
+    n_tr, n_pre, enteros = len(b_sec), len(preludio), estado == "completo"
+    recibidos = np.zeros(n_tr, int)                       # se llena solo con los bits que se ven enteros
+    recibidos[i_bit[enteros] % n_tr] = bits_env[enteros]
+    leido, calza = trama.leer("".join(map(str, recibidos[n_pre:])))
+    tramos = len({(preludio * 2)[i:i + 6] for i in range(n_pre)})     # tramos de 6 bits distintos del preludio
+    if n_rep is None:
+        texto_vistos = ("en este video no se alcanzan a ver enteros todos los bits. Sube duracion_s, deja repetir en True "
+                        "o agrega un espacio al texto.")
+    else:
+        texto_vistos = f"""el mensaje se ve completo al juntar {n_rep} repeticiones ({n_rep * n_tr * T_b:.2f} s). Con los bits que se
+  ven enteros se vuelve a formar "{leido}" y el control {'calza' if calza else 'NO calza'}."""
+        if n_rep > 6:
+            texto_vistos += """
+  Son muchas repeticiones: la trama dura casi un número entero de cuadros. Agrega un espacio al texto."""
+    texto_mensaje = f"""- Texto enviado: "{texto}" ({len(texto)} letras).
+- Trama: preludio {n_pre} + largo 8 + texto {8 * len(texto)} + control 16 = {n_tr} bits, {n_tr * T_b * 1e3:g} ms.
+  Veces que se envía entera en este video: {(np.bincount(rep) == n_tr).sum()}.
+- Preludio: {tramos} tramos de 6 bits distintos de {n_pre}{' (ninguno se repite)' if tramos == n_pre else ': hay tramos repetidos y el inicio se puede confundir'}.
+- Comprobación: {texto_vistos}
+- La comprobación usa la lista de bits enviados y cuáles caen enteros en un cuadro. Leerlos desde el video es el paso 4g.
+
+![Trama del mensaje](trama.png)"""
+    modelo_trama = """12. Mensaje: trama = preludio + largo (8 bits) + texto (8 bits por letra, ISO 8859-1) + control (16 bits).
+    Preludio: secuencia-m, la salida de período máximo 2ⁿ − 1 de un registro de n bits con realimentación lineal. Aquí
+    n = 6: parte con seis unos y sigue con pₖ = pₖ₋₅ ⊕ pₖ₋₆ (realimentación x⁶ + x⁵ + 1), y son 63 bits. En un período
+    cada grupo no nulo de n bits aparece exactamente una vez, y la autocorrelación periódica (con 0 y 1 como +1 y −1)
+    vale 63 al calzar y −1 en cualquier otra posición (Helleseth y Li 2024, lema 1). Por eso un pedazo del preludio
+    dice qué parte es, aunque el resto caiga en el tiempo muerto. El texto puede contener por azar un tramo corto
+    igual a uno del preludio: el receptor tendrá que juntar varios cuadros.
+    Control: CRC-16, el resto de dividir largo y texto (vistos como un polinomio con coeficientes 0 y 1) por
+    x¹⁶ + x¹² + x⁵ + 1, con valor inicial FFFF. El receptor repite la cuenta: si no calza, hubo un error (Koopman y
+    Chakravarty 2004).
+    La trama se repite porque los bits que caen en el tiempo muerto se pierden, y en otra repetición caen en otro
+    lugar del cuadro. Si durara un número entero de cuadros, se perderían siempre los mismos.
+    Referencias:
+    - Helleseth, T. y Li, C. (2024). An updated review on crosscorrelation of m-sequences. https://arxiv.org/abs/2407.16072
+    - Koopman, P. y Chakravarty, T. (2004). Cyclic redundancy code (CRC) polynomial selection for embedded networks.
+      DSN 2004, 145-154. https://doi.org/10.1109/DSN.2004.1311885
+    - Python, binascii.crc_hqx (la función que calcula el control): https://docs.python.org/3/library/binascii.html"""
 
 informe = f"""# Informe de simulación tunel-occ
 
@@ -882,6 +945,9 @@ Zonas de la imagen (cámara en reposo) y franjas:
 {texto_zonas}
 
 ![Lectura del sensor](lectura_sensor.png)
+
+## Mensaje
+{texto_mensaje}
 
 ## Datos (OOK Manchester)
 {texto_datos}
@@ -1000,6 +1066,7 @@ Zonas de la imagen (cámara en reposo) y franjas:
     - Karpenko, A., Jacobs, D., Baek, J. y Levoy, M. (2011). Digital video stabilization and rolling shutter correction
       using gyroscopes. Stanford CSTR 2011-03.
 {modelo_senal}
+{modelo_trama}
 
 ## Limitaciones de esta versión
 Sin ruido del sensor, sin desenfoque óptico (todo está enfocado), sin sombras ni rebotes

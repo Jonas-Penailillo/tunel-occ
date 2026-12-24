@@ -153,14 +153,21 @@ CONFIG = {
         # magister, U. de Chile) y la luz del LED es aproximadamente proporcional a su corriente (Schubert 2006).
         # Manchester con la convencion IEEE 802.3: un 0 es alto y despues bajo; un 1, bajo y despues alto.
         # m + r no puede superar 1 (s(t) bajaria de 0): la simulacion se detiene.
+        # Mensaje (paso 4c, solo con ook_manchester): si "texto" no esta vacio, la luminaria envia una trama =
+        # preludio + largo + texto + control (tunelocc/trama.py) y no se usan "bits", "n_bits" ni "semilla".
+        "texto": "EVACUAR SECTOR 5",   # mensaje, hasta 255 letras de 8 bits (acepta tildes); vacio = sin mensaje
+        # Preludio: 63 bits conocidos que marcan el inicio de la trama. Es una secuencia-m (Helleseth y Li 2024): parte con
+        # seis unos y cada bit siguiente es el XOR de los que estan 5 y 6 lugares antes (x^6 + x^5 + 1). Dentro de ella cada
+        # tramo de 6 bits aparece una sola vez: un pedazo basta para saber que parte es
+        "preludio": "111111000001000011000101001111010001110010010110111011001101010",
         "parametros": {
             "tasa_bits": 1000.0,       # bit/s, R_b; cada bit dura 1/R_b y tiene dos chips de 1/(2*R_b)
             "m": 0.5,                  # sin unidad, profundidad de modulacion de los datos: chips de 1 - m y 1 + m
             "r": 0.05,                 # sin unidad, amplitud del rizado (ESTIMACION: se medira en la luminaria
                                        # del laboratorio con un fotodiodo)
             "f_rizado": 100.0,         # Hz, frecuencia del rizado (red de 50 Hz rectificada)
-            "bits": "",                # bits que se envian, como texto de 0 y 1 (los espacios se ignoran), por
-                                       # ejemplo "1011 0010"; vacio = n_bits al azar con la semilla
+            "bits": "",                # bits que se envian si "texto" esta vacio, escritos con 0 y 1 (los espacios se
+                                       # ignoran), por ejemplo "1011 0010"; vacio = n_bits al azar con la semilla
             "n_bits": 1000,            # bits al azar cuando "bits" esta vacio
             "semilla": 3,              # sin unidad; misma semilla = mismos bits al azar
             "t_inicio_s": 1.0,         # s, instante en que empieza la transmision. La grabacion parte en t = 0:
