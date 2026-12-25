@@ -8,7 +8,9 @@ En una carpeta nueva (salidas/AAAA-MM-DD_HHMMSS) guarda:
     movimiento_luminaria.png        cuanto se mueve la luminaria en la imagen y su estela
     espectro_vibracion.png          espectro de la vibracion usada (solo si hay vibracion)
     lectura_sensor.png              diagrama de tiempos de la lectura del sensor y franjas en la imagen
-    bits_enviados.csv, datos_ook.png  bits enviados y figura de los datos (solo con senal ook_manchester)
+    bits_enviados.csv               bits enviados y el cuadro en que se ve cada uno (con ook_manchester o dos_tonos)
+    simbolos.png                    el sumador y 8 simbolos como los ve la camara (solo con senal dos_tonos)
+    datos_ook.png                   figura de los datos (solo con senal ook_manchester)
     trama.png                       el mensaje enviado y que alcanza a ver la camara (solo si hay senal.texto)
     parametros_usados.json          copia exacta de la configuracion
     informe.md                      resumen de la corrida
@@ -36,7 +38,7 @@ from tunelocc.camara import punto_visible_mas_cercano, puntos_vistos
 from tunelocc.vibracion import COMPONENTES, GIROS, welch, PosesPorLinea
 from tunelocc import gelatina, trama
 from tunelocc.figuras import (figura_cuadro, figura_movimiento, figura_espectro, figura_lectura, figura_gelatina,
-                              figura_datos, figura_trama)
+                              figura_datos, figura_trama, figura_simbolos)
 from tunelocc.lectura import (Lectura, aplicar_perfil, zonas, perfil_por_linea, medir_franjas, ajustar_seno,
                               clasificar_bits)
 
@@ -53,11 +55,22 @@ errores = lec.verificar(1 / max(sen["fps_posibles"]), sen["t_exp"])
 if errores:
     raise SystemExit("No se puede simular esta lectura del sensor:\n- " + "\n- ".join(errores))
 es_ook = c["senal"]["tipo"] == "ook_manchester"
+es_tonos = c["senal"]["tipo"] == "dos_tonos"     # sumador: potencia + una onda pequena cuya frecuencia dice el bit
+con_datos = es_ook or es_tonos
 p_sen = c["senal"]["parametros"]
-if es_ook and p_sen["m"] + p_sen["r"] > 1:
-    raise SystemExit(f"m + r = {p_sen['m'] + p_sen['r']:g} supera 1: s(t) bajaria de 0 y un LED no emite luz negativa. "
-                     "El recorte en 0 no esta implementado (la integral exacta deja de ser simple): baja m o r.")
-texto = c["senal"]["texto"] if es_ook else ""     # mensaje; vacio = sin mensaje
+if con_datos:
+    tasa = p_sen["tasa_bits"] if es_ook else p_sen["simbolos_por_s"]              # bits por segundo (un bit por simbolo)
+    m_d = p_sen["m"] if es_ook else p_sen["i_info_mA"] / p_sen["i_potencia_mA"]   # parte de la luz que lleva los datos
+    if m_d + p_sen["r"] > 1:
+        raise SystemExit(f"m + r = {m_d + p_sen['r']:g} supera 1: s(t) bajaria de 0 y un LED no emite luz negativa. "
+                         "El recorte en 0 no esta implementado (la integral exacta deja de ser simple): baja m o r.")
+if es_tonos:
+    limite = min(sen["fps_posibles"]) / 2        # simbolos/s: la mitad de los cuadros por segundo (teorema del muestreo)
+    if tasa >= limite:
+        raise SystemExit(f"simbolos_por_s = {tasa:g} debe ser menor que la mitad de los cuadros por segundo ({limite:g}).")
+    if any(abs(f / tasa - round(f / tasa)) > 1e-9 for f in (p_sen["f0_hz"], p_sen["f1_hz"])):
+        raise SystemExit("f0_hz y f1_hz deben ser multiplos de simbolos_por_s, para que cada simbolo lleve ciclos enteros.")
+texto = c["senal"]["texto"] if con_datos else ""     # mensaje; vacio = sin mensaje
 preludio = "".join(c["senal"]["preludio"].split())    # bits conocidos del inicio, sin espacios
 if texto:                                        # la trama del mensaje reemplaza a los bits de configuracion.py
     p_sen["bits"] = trama.armar(texto, preludio)
@@ -151,15 +164,15 @@ if not lineal:
 else:
     tareas = [(t_cuadros[k], n_sub[k]) for k in range(n)]  # cada proceso calcula las poses de sus lineas
 
-# 5b. datos (OOK Manchester): bits enviados dentro del video y donde cae cada uno respecto de la lectura
+# 5b. datos: bits enviados dentro del video y donde cae cada uno respecto de la lectura
 k_d = None                                                # cuadro con mas bits completos en la captura
-if es_ook:
+if con_datos:
     b_sec = senal.secuencia(p_sen["bits"], p_sen["n_bits"], p_sen["semilla"])   # una secuencia
-    T_b = 1 / p_sen["tasa_bits"]                          # s, duracion de un bit
+    T_b = 1 / tasa                                        # s, duracion de un bit (o de un simbolo)
     # bits que estan en el aire durante el video: desde el que esta en curso en t = 0 (si la transmision empezo
     # antes de grabar) hasta el ultimo que parte antes de duracion_s; con repetir = False, solo los de una secuencia
-    i0 = max(0, int(np.floor(-p_sen["t_inicio_s"] * p_sen["tasa_bits"])))
-    i1 = int(np.ceil((c["simulacion"]["duracion_s"] - p_sen["t_inicio_s"]) * p_sen["tasa_bits"] - 1e-9))
+    i0 = max(0, int(np.floor(-p_sen["t_inicio_s"] * tasa)))
+    i1 = int(np.ceil((c["simulacion"]["duracion_s"] - p_sen["t_inicio_s"]) * tasa - 1e-9))
     if not p_sen["repetir"]:
         i1 = min(i1, len(b_sec))                          # una sola vez
     i_bit = np.arange(i0, max(i0, i1))
@@ -167,7 +180,12 @@ if es_ook:
     t_bits = p_sen["t_inicio_s"] + i_bit * T_b            # s, inicio de cada bit enviado
     bits_env = b_sec[i_bit % len(b_sec)]
     v0, v1 = ini_s.min(), (ini_s + dur_s).max()           # ventana de captura del cuadro, desde t_k [s]
-    cuadro_bit, estado = clasificar_bits(t_bits, T_b, t_cuadros, v0, v1)
+    if es_ook:
+        cuadro_bit, estado = clasificar_bits(t_bits, T_b, t_cuadros, v0, v1)
+    else:                                                 # un simbolo dura varios cuadros: cuales caen enteros en el
+        dentro = (t_cuadros[:, None] + v0 >= t_bits - 1e-9) & (t_cuadros[:, None] + v1 <= t_bits + T_b + 1e-9)
+        cuadro_bit = np.where(dentro.any(axis=0), dentro.argmax(axis=0), -1)       # el primero (-1 si ninguno)
+        estado = np.where(dentro.any(axis=0), "completo", "cortado")
     parte = trama.partes(texto, preludio) if texto else [""] * len(b_sec)   # parte de la trama de cada bit
     filas_csv = [f"{j},{j // len(b_sec)},{j % len(b_sec)},{t:.9f},{v},{k},{e},{parte[j % len(b_sec)]}"
                  for j, t, v, k, e in zip(i_bit, t_bits, bits_env, cuadro_bit, estado)]
@@ -183,6 +201,15 @@ if texto and n_env:
     vistos[rep, i_bit % len(b_sec)] = estado == "completo"
     juntas = np.logical_or.accumulate(vistos[:, len(preludio):]).all(axis=1)   # True desde que ya se vieron todos
     n_rep = int(juntas.argmax()) + 1 if juntas.any() else None                 # repeticiones que hacen falta
+    n_ent = int((np.bincount(rep) == len(b_sec)).sum())   # veces que se envia entera
+
+# 5d. dos tonos: 8 simbolos seguidos para la figura simbolos.png, los de la primera letra (o los primeros)
+j_sim = []
+if es_tonos:
+    j_sim = np.flatnonzero([parte[i % len(b_sec)] == "letra 1" for i in i_bit])[:8]
+    if len(j_sim) < 8:
+        j_sim = np.arange(min(8, n_env))                  # sin texto, o el video termina antes de la primera letra
+    j_sim = j_sim[estado[j_sim] == "completo"]
 
 # 6. video cuadro a cuadro (se escribe de a uno para no llenar la memoria)
 n_proc, nucleos, ram = paralelo.cantidad_de_procesos(c["computo"], cam.ancho_px * cam.alto_px, n)
@@ -192,7 +219,7 @@ marca = c["marca"]
 prueba_gelatina = (vib.modo == "giro" and marca["activa"] and lineal and lec.orientacion == "filas")
 # cuadro en que se miden las franjas y la gelatina: el 0, o con datos el de mas bits (salvo en la prueba de gelatina)
 k_f = k_d if (k_d is not None and not prueba_gelatina) else 0
-guardar |= {k_f} | ({k_d} if k_d is not None else set())
+guardar |= {k_f} | ({k_d} if k_d is not None else set()) | {int(cuadro_bit[j]) for j in j_sim}
 fasores = dif_fasores = None
 if vib.activa:
     # la camara se mueve: escena completa en cada subinstante, repartida entre procesos
@@ -376,12 +403,16 @@ if con_espectro:
     figura_espectro(vib, espectro_medido, carpeta / "espectro_vibracion.png", welch_info=welch_info)
 if gel is not None:
     figura_gelatina(gel, vib.omega, marca, carpeta / "gelatina.png")
-if k_d is not None:
+if es_ook and k_d is not None:
     figura_datos(s, t_cuadros, k_d, v0, v1, t_bits, bits_env, estado, T_b, fotos[k_d],
                  perfil if esperada is not None else None, esperada, err_datos, lec, sen["t_exp"],
                  carpeta / "datos_ook.png")
+if len(j_sim):
+    figura_simbolos(p_sen, s, t_bits[j_sim], bits_env[j_sim], senal.promedio(P, t_bits[j_sim], T_b), T_b,
+                    [fotos[cuadro_bit[j]] for j in j_sim], sen["gamma"], lec.orientacion,
+                    texto[0] if parte[i_bit[j_sim[0]] % len(b_sec)] == "letra 1" else "", carpeta / "simbolos.png")
 if texto and n_env:
-    figura_trama(texto, parte, vistos, n_rep, T_b, carpeta / "trama.png")
+    figura_trama(texto, parte, vistos[:max(n_ent, 1)], n_rep, T_b, carpeta / "trama.png")
 figura_lectura(lec, t_cuadros[min(k_f, n - 2):], sen["t_exp"], s, fotos[k_f] if lec.modo != "global" else fotos[k_max], perfil,
                medicion, ancho_teo, rampa_teo if rampa_aplica else None, lcfg["perfil"], zona_lum,
                carpeta / "lectura_sensor.png", ref=ref_f, contraste_teo=contraste_teo)
@@ -603,7 +634,8 @@ if con_espectro:
 archivos = ("video.mp4, tiempos_cuadros.csv, como_se_genera_un_cuadro.png, movimiento_luminaria.png, "
             + ("espectro_vibracion.png, " if con_espectro else "") + "lectura_sensor.png, "
             + ("gelatina.png, " if gel is not None else "")
-            + ("bits_enviados.csv, " if es_ook else "") + ("datos_ook.png, " if k_d is not None else "")
+            + ("bits_enviados.csv, " if con_datos else "") + ("datos_ook.png, " if es_ook and k_d is not None else "")
+            + ("simbolos.png, " if len(j_sim) else "")
             + ("trama.png, " if texto and n_env else "")
             + "parametros_usados.json, informe.md")
 texto_lim_datos = ("" if not es_ook else """
@@ -615,6 +647,13 @@ en 0. """ + ("El preludio y el control ya van en la luz, pero todavía no hay un
              "Los bits al azar son equiprobables e independientes; no hay encabezado ni sincronización de trama.")
     + """ El
 parpadeo se evalúa por componentes, no sobre la forma de onda completa.""")
+if es_tonos:
+    texto_lim_datos = f"""
+Datos: el LED sigue la corriente sin retardo y su luz es proporcional a ella. En un LED real la luz crece un poco menos que
+la corriente: en el de Fredes (Cree CXA1507), con 300 mA hay un 140 % de la luz de 200 mA, no un 150 % (hoja de datos).
+El bias-tee de Fredes solo deja pasar de 0.2 a 12000 MHz (p. 31): para tonos de {p_sen['f1_hz']:g} y {p_sen['f0_hz']:g} Hz hace falta otro
+sumador, por ejemplo uno activo como el de su fig. 4.19 (p. 55). La amplitud de {p_sen['i_info_mA']:g} mA es una elección, no una medición.
+Todavía no hay ruido del sensor (paso 5) ni un receptor que lea los bits en la imagen (paso 4g)."""
 
 # textos de la lectura del sensor
 unidad = "filas" if lec.orientacion == "filas" else "columnas"
@@ -699,6 +738,8 @@ elif lec.modo == "global":
     texto_zonas += "\n- Modo global: todas las líneas se exponen juntas y no hay franjas."
 elif es_ook:
     texto_zonas += "\n- Señal de datos: el ancho de los chips y la luz por línea están en la sección Datos."
+elif es_tonos:
+    texto_zonas += "\n- Señal de datos: el ancho de las franjas de cada bit está en la sección Datos."
 else:
     texto_zonas += "\n- La señal no es periódica: no se calcula ancho de franja."
 if es_rizado:
@@ -743,6 +784,35 @@ elif es_ook:
       https://www.lightnowblog.com/2015/08/brodrick-on-new-recommended-practice-for-led-flicker/
     - Miller, N. y Lehman, B. (2015). Flicker: understanding the new IEEE recommended practice (DOE, LightFair 2015):
       https://www.energy.gov/sites/prod/files/2015/05/f22/miller+lehman_flicker_lightfair2015.pdf"""
+elif es_tonos:
+    modelo_senal = f"""11. Datos de la luminaria: un sumador y dos tonos (modulación por frecuencia, FSK binaria).
+    Corriente del LED: I(t) = I_potencia + i_info·cos(2πf·τ), con τ el tiempo desde que empezó el símbolo, f = {p_sen['f0_hz']:g} Hz si el
+    bit es 0 y f = {p_sen['f1_hz']:g} Hz si es 1. Es la suma de Fredes Utreras (2025): i_D = I_DQ + i_d (ec. 2.7, p. 8), con {p_sen['i_potencia_mA']:g} mA de
+    una fuente continua y una sinusoide de un generador de funciones (p. 29 y fig. 3.5, p. 31). Como la luz es
+    aproximadamente proporcional a la corriente (Schubert 2006), queda su ec. 2.18 (p. 10), P(t) = P_o·(1 + m·s(t)). Aquí:
+    s(t) = 1 + m·cos(2πf·τ) + r·sin(2π·f_r·t), con m = i_info/I_potencia = {m_d:g}, r = {p_sen['r']:g} (ESTIMACIÓN) y f_r = {p_sen['f_rizado']:g} Hz.
+    Por qué el bit va en el tono y no en el brillo: con {tasa:g} símbolos por segundo el brillo subiría y bajaría a {tasa / 2:g} Hz o menos.
+    El ojo es más sensible entre 10 y 20 Hz (Tsoneva et al. 2023), e IEEE 1789-2015 pide ahí un parpadeo de a lo más 0.025·f %
+    ({0.025 * tasa / 2:.2g} % a {tasa / 2:g} Hz). En cambio, un tono con ciclos enteros tiene media 0: el brillo es el mismo con los dos bits.
+    Rajagopal et al. (2014) descartan apagar la luz al ritmo de los cuadros por la misma razón y usan FSK binaria con símbolos
+    de 50 ms. Sus tonos van de 2 a 8 kHz, porque más abajo el efecto estroboscópico puede molestar; aquí la onda es de solo
+    {100 * m_d:g} %, así que bastan tonos más bajos (ver la zona de IEEE 1789 en Datos), que dan franjas más gruesas. La propuesta RS-FSK para
+    IEEE 802.15.7r1 (2016) también pone el dato en la frecuencia y lo lee en el ancho de las franjas.
+    Integral exacta: P(t) = t + m·sin(2πf·τ)/(2πf) + r·(1 − cos 2πf_r·t)/(2πf_r); el segundo término vuelve a 0 al final de
+    cada símbolo. Cada fila ve el tono atenuado por |sinc(f·t_exp)| (ver 10).
+    Referencias:
+    - Fredes Utreras, C. F. (2025). Design and implementation of a methodology to characterize indoor visible light
+      communication channels. Tesis de Magíster, Universidad de Chile. https://repositorio.uchile.cl/handle/2250/210057
+    - Schubert, E. F. (2006). Light-Emitting Diodes, 2.ª ed. Cambridge University Press. https://doi.org/10.1017/CBO9780511790546
+    - Rajagopal, N., Lazik, P. y Rowe, A. (2014). Visual light landmarks for mobile devices. IPSN 2014, 249-260.
+      https://doi.org/10.1109/IPSN.2014.6846757
+    - National Taiwan University (2016). IEEE 802.15.7r1 OCC proposal (RS-FSK), documento 15-16-0018-00-007a.
+      https://mentor.ieee.org/802.15/dcn/16/15-16-0018-00-007a-national-taiwan-university-802-15-7r1-occ-proposal.pdf
+    - Tsoneva, T., Garcia-Molina, G. y Desain, P. (2023). Electrophysiological model of human temporal contrast sensitivity
+      based on SSVEP. Frontiers in Neuroscience 17. https://doi.org/10.3389/fnins.2023.1180829
+    - IEEE Std 1789-2015 (inactiva desde marzo de 2026, porque no se revisó en 10 años: https://standards.ieee.org/ieee/1789/4479/),
+      según el resumen del Departamento de Energía de EE. UU.:
+      https://www.energy.gov/sites/prod/files/2015/06/f22/postings_06-11-15.pdf"""
 else:
     modelo_senal = ""
 modelo_obturador = ("5. Obturador global: todos los píxeles se exponen a la vez y acumulan luz durante t_exp (ver 9 y 10)."
@@ -861,8 +931,26 @@ datos no lo son, así que se evalúan en la frecuencia de bits, como se pidió, 
 baja que puede tener una señal Manchester (patrón 0101…).
 
 ![Datos OOK Manchester](datos_ook.png)"""
+elif es_tonos:
+    ancho = {b: 1 / (2 * p_sen[f"f{b}_hz"] * lec.t_linea_imagen) for b in (0, 1)}    # filas de una franja de cada bit
+    media = senal.promedio(P, t_bits, T_b)                # luz media de cada simbolo, exacta con la integral
+    ven = dentro.sum(axis=0)[t_bits + T_b <= t_cuadros[-1]]   # cuadros enteros en cada simbolo que alcanza a terminar
+    zonas_p = [f"{f:g} Hz con {100 * a:g} %, {senal.zona_ieee1789(100 * a, f)}"
+               for f, a in ((p_sen["f0_hz"], m_d), (p_sen["f1_hz"], m_d), (p_sen["f_rizado"], p_sen["r"]))]
+    texto_datos = f"""- Sumador: el LED recibe {p_sen['i_potencia_mA']:g} mA de potencia más una onda de {p_sen['i_info_mA']:g} mA que lleva la información (m = {100 * m_d:g} % de la luz).
+  Con el rizado, la luz va de {1 - m_d - p_sen['r']:.2f} a {1 + m_d + p_sen['r']:.2f} veces la normal: nunca se apaga.
+- Símbolos: uno cada {T_b * 1e3:g} ms, con un bit cada uno ({tasa:g} bit/s). Bit 0: onda de {p_sen['f0_hz']:g} Hz, franjas de {ancho[0]:g} {unidad}. Bit 1:
+  onda de {p_sen['f1_hz']:g} Hz, franjas de {ancho[1]:g} {unidad}{'' if lec.modo == 'rodante' else ' (solo se ven con obturador rodante)'}.
+- Teorema del muestreo: {tasa:g} símbolos por segundo es menor que la mitad de los cuadros por segundo ({limite:g}): cumple.
+  Las ondas no las muestrean los cuadros, sino las {unidad}: {1 / lec.t_linea_imagen:.0f} por segundo.
+- Cuadros que caen enteros dentro de un símbolo: entre {ven.min() if len(ven) else 0} y {ven.max() if len(ven) else 0}. Símbolos enviados en el video: {n_env}; vistos en al
+  menos un cuadro entero: {int((estado == 'completo').sum())} (en `bits_enviados.csv`, con el primer cuadro de cada uno).
+- Lo que ve el ojo: la luz media de un símbolo va de {media.min() if n_env else 1:.6f} a {media.max() if n_env else 1:.6f} veces la normal. No cambia con el bit.
+- Parpadeo según IEEE 1789-2015: {'; '.join(zonas_p)}.""" + ("""
+
+![Símbolos](simbolos.png)""" if len(j_sim) else "")
 else:
-    texto_datos = "La señal no lleva datos (tipo distinto de ook_manchester)."
+    texto_datos = "La señal no lleva datos (tipo distinto de ook_manchester y dos_tonos)."
 
 texto_mensaje, modelo_trama = "No se envía un mensaje: senal.texto está vacío o no hay datos dentro del video.", ""
 if texto and n_env:
@@ -875,17 +963,17 @@ if texto and n_env:
         texto_vistos = ("en este video no se alcanzan a ver enteros todos los bits. Sube duracion_s, deja repetir en True "
                         "o agrega un espacio al texto.")
     else:
-        texto_vistos = f"""el mensaje se ve completo al juntar {n_rep} repeticiones ({n_rep * n_tr * T_b:.2f} s). Con los bits que se
+        texto_vistos = f"""el mensaje se ve completo al juntar {n_rep} {'repetición' if n_rep == 1 else 'repeticiones'} ({n_rep * n_tr * T_b:.2f} s). Con los bits que se
   ven enteros se vuelve a formar "{leido}" y el control {'calza' if calza else 'NO calza'}."""
         if n_rep > 6:
             texto_vistos += """
   Son muchas repeticiones: la trama dura casi un número entero de cuadros. Agrega un espacio al texto."""
     texto_mensaje = f"""- Texto enviado: "{texto}" ({len(texto)} letras).
 - Trama: preludio {n_pre} + largo 8 + texto {8 * len(texto)} + control 16 = {n_tr} bits, {n_tr * T_b * 1e3:g} ms.
-  Veces que se envía entera en este video: {(np.bincount(rep) == n_tr).sum()}.
+  Veces que se envía entera en este video: {n_ent}.
 - Preludio: {tramos} tramos de 6 bits distintos de {n_pre}{' (ninguno se repite)' if tramos == n_pre else ': hay tramos repetidos y el inicio se puede confundir'}.
 - Comprobación: {texto_vistos}
-- La comprobación usa la lista de bits enviados y cuáles caen enteros en un cuadro. Leerlos desde el video es el paso 4g.
+- La comprobación usa la lista de bits enviados y cuáles alcanza a ver la cámara. Leerlos desde el video es el paso 4g.
 
 ![Trama del mensaje](trama.png)"""
     modelo_trama = """12. Mensaje: trama = preludio + largo (8 bits) + texto (8 bits por letra, ISO 8859-1) + control (16 bits).
@@ -898,8 +986,10 @@ if texto and n_env:
     Control: CRC-16, el resto de dividir largo y texto (vistos como un polinomio con coeficientes 0 y 1) por
     x¹⁶ + x¹² + x⁵ + 1, con valor inicial FFFF. El receptor repite la cuenta: si no calza, hubo un error (Koopman y
     Chakravarty 2004).
-    La trama se repite porque los bits que caen en el tiempo muerto se pierden, y en otra repetición caen en otro
-    lugar del cuadro. Si durara un número entero de cuadros, se perderían siempre los mismos.
+    """ + ("""La trama se repite porque los bits que caen en el tiempo muerto se pierden, y en otra repetición caen en otro
+    lugar del cuadro. Si durara un número entero de cuadros, se perderían siempre los mismos.""" if es_ook else
+    """Con dos tonos cada símbolo contiene cuadros enteros y no se pierde ninguno en el tiempo muerto. La trama se repite para
+    la cámara que empieza a grabar en la mitad del mensaje.""") + """
     Referencias:
     - Helleseth, T. y Li, C. (2024). An updated review on crosscorrelation of m-sequences. https://arxiv.org/abs/2407.16072
     - Koopman, P. y Chakravarty, T. (2004). Cyclic redundancy code (CRC) polynomial selection for embedded networks.
@@ -949,7 +1039,7 @@ Zonas de la imagen (cámara en reposo) y franjas:
 ## Mensaje
 {texto_mensaje}
 
-## Datos (OOK Manchester)
+## Datos ({'dos tonos' if es_tonos else 'OOK Manchester'})
 {texto_datos}
 
 ## Vibración de la cámara

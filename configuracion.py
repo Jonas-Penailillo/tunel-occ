@@ -137,23 +137,27 @@ CONFIG = {
         },
     },
     "senal": {
-        "tipo": "ook_manchester",      # constante, parpadeo, rizado u ook_manchester (ver senal.py)
+        "tipo": "dos_tonos",           # constante, parpadeo, rizado, ook_manchester o dos_tonos (ver senal.py)
         # parametros segun el tipo:
         #   constante: ninguno ({})
         #   parpadeo:  f [Hz] y m [sin unidad]; s(t) va de 1 - m a 1 + m
         #   rizado:    f [Hz] y r [sin unidad]; s(t) va de 1 - r a 1 + r
         #              (solo rizado, sin datos: "tipo": "rizado", "parametros": {"f": 100.0, "r": 0.05})
-        #   ook_manchester: los de abajo; s(t) = 1 + m*c(t) + r*sin(2*pi*f_rizado*t), c = +1 o -1 en cada chip
+        #   ook_manchester: tasa_bits [bit/s], m [sin unidad] y los de abajo desde "r"; c = +1 o -1 en cada chip (medio bit),
+        #              s(t) = 1 + m*c(t) + r*sin(2*pi*f_rizado*t). Pasos 4b a 4f: "tasa_bits": 1000.0, "m": 0.5 en lugar de
+        #              los cinco primeros de abajo
+        #   dos_tonos: los de abajo; s(t) = 1 + m*cos(2*pi*f*tau) + r*sin(2*pi*f_rizado*t), con m = i_info/i_potencia, tau el
+        #              tiempo desde que empezo el simbolo y f = f0_hz si el bit es 0 o f1_hz si es 1
         # Rizado: red de 50 Hz rectificada => 100 Hz. r = 0.05 es un 5 % de parpadeo ((max - min)/(max + min)),
         # una ESTIMACION para un driver LED razonable: IEEE 1789-2015 considera bajo riesgo hasta 0.08*f = 8 % y
         # sin efecto observable hasta 0.0333*f = 3.33 % a 100 Hz; en ensayos de Cree (TEMPO) cerca de un cuarto
         # de las luminarias LED no tenia rizado y un 69 % de las de 100 Hz quedaba bajo 20 %. No esta medido en
         # El Teniente.
-        # Datos: la tesis modula con un sumador en el driver de la luminaria (como Fredes Utreras 2025, tesis de
-        # magister, U. de Chile) y la luz del LED es aproximadamente proporcional a su corriente (Schubert 2006).
+        # Datos: un sumador, como en Fredes Utreras (2025, tesis de magister, U. de Chile, fig. 3.5, p. 31): corriente del
+        # LED = potencia + informacion. La luz del LED es aproximadamente proporcional a su corriente (Schubert 2006).
         # Manchester con la convencion IEEE 802.3: un 0 es alto y despues bajo; un 1, bajo y despues alto.
         # m + r no puede superar 1 (s(t) bajaria de 0): la simulacion se detiene.
-        # Mensaje (paso 4c, solo con ook_manchester): si "texto" no esta vacio, la luminaria envia una trama =
+        # Mensaje (paso 4c, con ook_manchester o dos_tonos): si "texto" no esta vacio, la luminaria envia una trama =
         # preludio + largo + texto + control (tunelocc/trama.py) y no se usan "bits", "n_bits" ni "semilla".
         "texto": "EVACUAR SECTOR 5",   # mensaje, hasta 255 letras de 8 bits (acepta tildes); vacio = sin mensaje
         # Preludio: 63 bits conocidos que marcan el inicio de la trama. Es una secuencia-m (Helleseth y Li 2024): parte con
@@ -161,8 +165,14 @@ CONFIG = {
         # tramo de 6 bits aparece una sola vez: un pedazo basta para saber que parte es
         "preludio": "111111000001000011000101001111010001110010010110111011001101010",
         "parametros": {
-            "tasa_bits": 1000.0,       # bit/s, R_b; cada bit dura 1/R_b y tiene dos chips de 1/(2*R_b)
-            "m": 0.5,                  # sin unidad, profundidad de modulacion de los datos: chips de 1 - m y 1 + m
+            "i_potencia_mA": 200.0,    # mA, corriente que da la luz normal (la misma de Fredes, p. 31)
+            "i_info_mA": 20.0,         # mA, amplitud de la onda que lleva la informacion: el LED recibe de 180 a 220 mA. Solo
+                                       # importa la proporcion, m = 20/200 = 10 % de la luz: IEEE 1789 no espera efectos
+                                       # hasta 0.0333*f = 16.7 % a 500 Hz (Fredes uso 87.8 mA, p. 55)
+            "simbolos_por_s": 20.0,    # simbolos/s; cada simbolo lleva un bit y dura 1/20 s = 50 ms, unos 3 cuadros. Debe
+                                       # ser menor que la mitad de los cuadros por segundo (59/2 = 29.5): muestreo
+            "f0_hz": 1000.0,           # Hz, tono del bit 0: franjas delgadas, de 1/(2*f0_hz*t_fila) = 50 filas
+            "f1_hz": 500.0,            # Hz, tono del bit 1: franjas gruesas, de 100 filas
             "r": 0.05,                 # sin unidad, amplitud del rizado (ESTIMACION: se medira en la luminaria
                                        # del laboratorio con un fotodiodo)
             "f_rizado": 100.0,         # Hz, frecuencia del rizado (red de 50 Hz rectificada)

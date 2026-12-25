@@ -108,6 +108,36 @@ def integral_desde_bits(a, d, t_bits, bits, tasa_bits, m, r, f_rizado):
     return d + m * (cruce * val).sum(axis=-1) + r * (np.cos(w * a) - np.cos(w * b)) / w
 
 
+def _simbolo(t, simbolos_por_s, bits, n_bits, semilla, t_inicio_s, repetir):
+    """Para cada instante t [s]: si se esta transmitiendo (True o False), el bit del simbolo en curso y el tiempo tau [s]
+    transcurrido desde que empezo ese simbolo."""
+    b = secuencia(bits, n_bits, semilla)
+    x = (np.asarray(t, dtype=float) - t_inicio_s) * simbolos_por_s   # simbolos transcurridos desde el inicio
+    k = np.floor(x).astype(int)                                       # numero del simbolo en curso
+    activo = (k >= 0) & (repetir | (k < len(b)))                      # antes del inicio o al terminar: sin datos
+    return activo, b[k % len(b)], (x - k) / simbolos_por_s
+
+
+def dos_tonos(t, i_potencia_mA, i_info_mA, simbolos_por_s, f0_hz, f1_hz, r, f_rizado, bits, n_bits, semilla,
+              t_inicio_s, repetir):
+    """Sumador: a la corriente de potencia se le suma una onda pequena, de f0_hz si el bit es 0 y de f1_hz si es 1.
+    s = 1 + m*cos(2 pi f tau) + r*sin(2 pi f_rizado t), con m = i_info/i_potencia (ver configuracion.py)."""
+    activo, bit, tau = _simbolo(t, simbolos_por_s, bits, n_bits, semilla, t_inicio_s, repetir)
+    f = np.where(bit == 1, f1_hz, f0_hz)                              # Hz, el tono de este simbolo
+    m = i_info_mA / i_potencia_mA
+    return rizado(t, f_rizado, r) + activo * m * np.cos(2 * np.pi * f * tau)
+
+
+def dos_tonos_P(t, i_potencia_mA, i_info_mA, simbolos_por_s, f0_hz, f1_hz, r, f_rizado, bits, n_bits, semilla,
+                t_inicio_s, repetir):
+    """P(t) = t + m*sin(2 pi f tau)/(2 pi f) + integral del rizado. Cada simbolo tiene ciclos enteros de su tono: esa
+    integral vuelve a 0 al final del simbolo, asi que no hace falta sumar los simbolos anteriores."""
+    activo, bit, tau = _simbolo(t, simbolos_por_s, bits, n_bits, semilla, t_inicio_s, repetir)
+    f = np.where(bit == 1, f1_hz, f0_hz)
+    m = i_info_mA / i_potencia_mA
+    return rizado_P(t, f_rizado, r) + activo * m * np.sin(2 * np.pi * f * tau) / (2 * np.pi * f)
+
+
 def zona_ieee1789(mod_pct, f):
     """Zona de IEEE Std 1789-2015 de un parpadeo de mod_pct [%] = 100*(max - min)/(max + min) a f [Hz].
     Sin efecto observable: Mod% <= 0.0333*f entre 90 y 3000 Hz (sin limite sobre 3000 Hz); bajo riesgo:

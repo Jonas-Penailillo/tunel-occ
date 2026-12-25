@@ -20,6 +20,8 @@ figura_datos: datos OOK Manchester en un cuadro: s(t) con bits y chips, recorte 
   al costado, luz por linea medida contra la esperada, y que bits caen en la captura o en el tiempo muerto.
 
 figura_trama: la trama del mensaje y que bits de cada repeticion se ven enteros.
+
+figura_simbolos: con dos tonos, la suma de corrientes y 8 simbolos seguidos como los ve la camara.
 """
 from itertools import groupby
 
@@ -547,14 +549,65 @@ def figura_trama(texto, parte, vistos, n_rep, T_b, ruta):
     for y, fila in enumerate(filas):
         ax2.broken_barh([(x, 1) for x in np.flatnonzero(fila)], (y - 0.4, 0.8), color=AZUL if y < n else VERDE)
         ax2.broken_barh([(x, 1) for x in np.flatnonzero(~fila)], (y - 0.4, 0.8), color="#dddddd")
-    ax2.set_yticks(range(n + 1), [f"repetición {i + 1}" for i in range(n)] + [f"las {n} juntas"])
+    ax2.set_yticks(range(n + 1), [f"repetición {i + 1}" for i in range(n)] + [f"las {n} juntas" if n > 1 else "en total"])
     ax2.set_ylim(n + 0.5, -0.5)
     ax2.set_xlim(0, len(parte))
     ax2.set_xlabel("bit de la trama")
-    ax2.set_title("2. Bits que se ven enteros en algún cuadro (color) y bits que se pierden en el tiempo muerto o en un "
-                  "borde (gris)", fontsize=10, loc="left")
+    ax2.set_title("2. Bits que la cámara alcanza a ver enteros (color) y bits que no (gris)", fontsize=10, loc="left")
     ax2.spines[["top", "right", "left"]].set_visible(False)
     ax2.tick_params(axis="y", length=0)
     fig.tight_layout()
     fig.savefig(ruta, dpi=110)
+    plt.close(fig)
+
+
+def figura_simbolos(p, s, t_sim, bits, medias, T_b, fotos, gamma, orientacion, letra, ruta):
+    """El sumador (arriba) y unos simbolos seguidos como los ve la camara (abajo): tal cual y con mas contraste.
+
+    p: parametros de la senal; t_sim, bits, medias: inicio [s], bit y luz media de cada simbolo (1 = luz normal);
+    T_b: duracion de un simbolo [s]; fotos: un cuadro por simbolo; letra: la que forman los bits (vacia si no corresponde).
+    """
+    fig = plt.figure(figsize=(13, 11))
+    gs = fig.add_gridspec(3, len(bits), height_ratios=[1, 1.35, 1.35], hspace=0.32, wspace=0.12)
+
+    # 1. las corrientes que se suman, 6 ms a cada lado del primer cambio de bit
+    ax = fig.add_subplot(gs[0, :])
+    j = int(np.argmax(np.diff(bits) != 0)) if len(bits) > 1 else 0
+    t = t_sim[j] + T_b + np.linspace(-0.006, 0.006, 3000)              # s
+    potencia = p["i_potencia_mA"] * (1 + p["r"] * np.sin(2 * np.pi * p["f_rizado"] * t))   # mA, con su rizado
+    suma = p["i_potencia_mA"] * s(t)                                    # mA
+    ms = (t - t_sim[j] - T_b) * 1e3
+    ax.plot(ms, suma, color=NAR, lw=1.6, label="suma: lo que recibe el LED")
+    ax.plot(ms, potencia, color=GRIS, lw=1.6, ls="--", label=f"potencia: la luz normal, con su rizado de {p['f_rizado']:g} Hz")
+    ax.plot(ms, suma - potencia, color=AZUL, lw=1.6, label="información: la onda que se agrega")
+    ax.axvline(0, color="black", lw=0.8)
+    for x, b in ((-3, bits[j]), (3, bits[min(j + 1, len(bits) - 1)])):
+        ax.text(x, 1.3 * p["i_potencia_mA"], f"bit {b}: {p['f1_hz'] if b else p['f0_hz']:g} Hz", ha="center", fontsize=11, weight="bold")
+    ax.set_ylim(-0.25 * p["i_potencia_mA"], 1.45 * p["i_potencia_mA"])
+    ax.set_xlabel("tiempo desde el cambio de símbolo [ms]")
+    ax.set_ylabel("corriente [mA]")
+    ax.set_title("1. El sumador: a la corriente de potencia se le agrega una onda pequeña; su frecuencia dice el bit", fontsize=11, loc="left")
+    ax.legend(fontsize=9, frameon=False, loc="center right")
+    ax.spines[["top", "right"]].set_visible(False)
+
+    # 2 y 3. la misma zona de cada cuadro (la de mas luz util), tal cual y dividida por el promedio de todos
+    fotos = [f if orientacion == "filas" else f.T for f in fotos]
+    zona = _recorte_util(fotos[0], 600, 240)
+    luz = np.array([((f[zona] / 255.0) ** gamma).mean(axis=1) for f in fotos])   # luz de cada fila, sin gamma
+    relativa = luz / luz.mean(axis=0)
+    borde = 1.5 * p["i_info_mA"] / p["i_potencia_mA"]
+    for i, (b, f, media) in enumerate(zip(bits, fotos, medias)):
+        ax2, ax3 = fig.add_subplot(gs[1, i]), fig.add_subplot(gs[2, i])
+        ax2.imshow(f[zona], cmap="gray", vmin=0, vmax=255, aspect="auto")
+        ax3.imshow(relativa[i][:, None], cmap="gray", vmin=1 - borde, vmax=1 + borde, aspect="auto")
+        ax2.set_xlabel(f"luz media {media:.3f}", fontsize=10)
+        ax3.set_xlabel(f"bit {b}", fontsize=13, weight="bold")
+        for a in (ax2, ax3):
+            a.set_xticks([]); a.set_yticks([])
+        if i == 0:
+            ax2.set_title(f"2. Un recorte por símbolo, como lo graba la cámara. Cada símbolo dura {T_b * 1e3:g} ms y su luz media, "
+                          "la que ve el ojo, no cambia", fontsize=11, loc="left")
+            ax3.set_title("3. Los mismos recortes con más contraste (divididos por su promedio): franjas delgadas = 0, gruesas = 1"
+                          + (f'. Juntos forman la letra "{letra}"' if letra else ""), fontsize=11, loc="left")
+    fig.savefig(ruta, dpi=110, bbox_inches="tight")
     plt.close(fig)
